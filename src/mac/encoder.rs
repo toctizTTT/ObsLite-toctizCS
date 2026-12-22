@@ -183,6 +183,10 @@ impl Encoder {
         &self.name
     }
 
+    pub fn is_hardware(&self) -> bool {
+        true
+    }
+
     /// Takes a captured frame (ScreenCaptureKit's, in GPU memory) as the newest, without copying
     /// it: the producer hands it to the encoder, or crops it for a region or the webcam.
     pub fn push_frame(&self, frame: &CVPixelBuffer) {

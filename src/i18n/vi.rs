@@ -594,4 +594,8 @@ pub const TEXT: &[(&str, &str)] = &[
     ("Set trim Start at current Playhead", "Đặt điểm cắt đầu ngay vị trí đang xem"),
     ("Set End ]", "Đặt cuối ]"),
     ("Set trim End at current Playhead", "Đặt điểm cắt cuối ngay vị trí đang xem"),
+    ("Warning: falling back to CPU software encoder (may lower game FPS).", "Cảnh báo: đang fallback sang CPU encoder (có thể làm tụt FPS game)."),
+    ("CPU Encoder", "CPU Encoder"),
+    ("Software CPU encoding active ({}): uses high CPU and can drop game FPS.", "Đang chạy CPU Software Encoder ({}): tốn nhiều CPU và có thể làm giảm FPS game."),
+    ("Hardware GPU encoding active: {}", "Đang mã hóa GPU phần cứng: {}"),
 ];

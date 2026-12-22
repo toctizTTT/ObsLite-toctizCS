@@ -528,4 +528,8 @@ pub const TEXT: &[(&str, &str)] = &[
     ("Set trim Start at current Playhead", "將目前位置設為裁剪起點"),
     ("Set End ]", "設為終點 ]"),
     ("Set trim End at current Playhead", "將目前位置設為裁剪終點"),
+    ("Warning: falling back to CPU software encoder (may lower game FPS).", "警告：已回退至 CPU 軟體編碼器（可能導致遊戲掉幀）。"),
+    ("CPU Encoder", "CPU 編碼器"),
+    ("Software CPU encoding active ({}): uses high CPU and can drop game FPS.", "正在使用 CPU 軟體編碼 ({})：CPU 負載較高，可能導致遊戲幀率下降。"),
+    ("Hardware GPU encoding active: {}", "正在使用硬體 GPU 編碼：{}"),
 ];

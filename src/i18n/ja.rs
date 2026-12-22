@@ -564,4 +564,8 @@ pub const TEXT: &[(&str, &str)] = &[
     ("Set trim Start at current Playhead", "現在の再生位置を開始点に設定"),
     ("Set End ]", "終了位置 ]"),
     ("Set trim End at current Playhead", "現在の再生位置を終了点に設定"),
+    ("Warning: falling back to CPU software encoder (may lower game FPS).", "警告: CPU ソフトウェアエンコーダーにフォールバックしました（ゲームの FPS が低下する可能性があります）。"),
+    ("CPU Encoder", "CPU エンコーダー"),
+    ("Software CPU encoding active ({}): uses high CPU and can drop game FPS.", "CPU ソフトウェアエンコード中 ({}): CPU 負荷が高くゲームの FPS が低下する場合があります。"),
+    ("Hardware GPU encoding active: {}", "ハードウェア GPU エンコード中: {}"),
 ];

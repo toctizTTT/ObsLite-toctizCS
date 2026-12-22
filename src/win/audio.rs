@@ -132,6 +132,7 @@ fn stream(kind: InputKind, device_id: Option<&str>, shared: &InputShared, follow
     shared.opened();
 
     let mut raw: VecDeque<u8> = VecDeque::new();
+    let mut raw_bytes: Vec<u8> = Vec::new();
     let mut checked = Instant::now();
     let mut last_sound = Instant::now();
     while !shared.stopped() {
@@ -148,8 +149,11 @@ fn stream(kind: InputKind, device_id: Option<&str>, shared: &InputShared, follow
         }
         let usable = raw.len() / 4 * 4;
         if usable > 0 {
-            let bytes: Vec<u8> = raw.drain(..usable).collect();
-            shared.deliver(bytes.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect());
+            raw_bytes.clear();
+            raw_bytes.extend(raw.drain(..usable));
+            let mut samples = Vec::with_capacity(usable / 4);
+            samples.extend(raw_bytes.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)));
+            shared.deliver(samples);
             last_sound = Instant::now();
         } else if last_sound.elapsed() >= Duration::from_millis(50) {
             // Polled every 5 ms against 10 ms packets, half the polls find nothing: only a
@@ -171,11 +175,17 @@ fn stream(kind: InputKind, device_id: Option<&str>, shared: &InputShared, follow
             Some(event) => {
                 let _ = event.wait_for_event(if kind == InputKind::Microphone { 10 } else { 20 });
             }
-            // After 50 ms without a packet the system is silent (a loopback delivers nothing
-            // then): asked every 10 ms, not 5. Not longer: the first packets of a new sound
-            // would then wait so long that the mixer, which keeps only a 10 ms cushion, would cut
-            // a few ms out of that sound a second later, a click in the file.
-            None => thread::sleep(Duration::from_millis(if last_sound.elapsed() >= Duration::from_millis(50) { 10 } else { 5 })),
+            // Wait gently when neither recorded nor displayed in the tray; match 10 ms WASAPI blocks closely when active.
+            None => {
+                let sleep_ms = if !shared.is_active() {
+                    20
+                } else if last_sound.elapsed() >= Duration::from_millis(50) {
+                    10
+                } else {
+                    8
+                };
+                thread::sleep(Duration::from_millis(sleep_ms));
+            }
         }
     }
     client.stop_stream()?;

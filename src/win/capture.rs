@@ -3,7 +3,7 @@
 
 use std::error::Error;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -178,6 +178,12 @@ pub struct Shared {
     pub sizes: Mutex<Option<(Size, Size)>>,
     /// The size the recording was set up for, known once the encoder exists.
     pub recorded_area: Mutex<Option<(u32, u32)>>,
+    /// Packed `(width << 32) | height` updated cheaply without GPU texture copies.
+    source_size: AtomicU64,
+    snapshot_wanted: AtomicBool,
+    snapshot_seq: AtomicU64,
+    snapshot_lock: Mutex<()>,
+    snapshot_notify: Condvar,
     last_frame: Mutex<Option<Com<LastFrame>>>,
     repaint: Option<eframe::egui::Context>,
 }
@@ -197,6 +203,11 @@ impl Shared {
             outputs: Arc::default(),
             sizes: Mutex::new(None),
             recorded_area: Mutex::new(None),
+            source_size: AtomicU64::new(0),
+            snapshot_wanted: AtomicBool::new(false),
+            snapshot_seq: AtomicU64::new(0),
+            snapshot_lock: Mutex::new(()),
+            snapshot_notify: Condvar::new(),
             last_frame: Mutex::new(None),
             repaint,
         }
@@ -214,6 +225,10 @@ struct Flags {
 struct Sink {
     flags: Flags,
     next_preview: Option<Instant>,
+    /// Last time `keep_last_frame` copied a WGC texture while recording in the background.
+    last_copy_at: Option<Instant>,
+    /// Cached Win32 Z-order occlusion check so preview frames do not walk windows at 60 Hz.
+    covered_cache: Option<(Instant, bool)>,
     /// Top-left corner of the recorded region, if there is one; fixed when the encoder is created.
     region: Option<(u32, u32)>,
     /// Makes the preview pictures on the graphics card, kept while the preview shows.
@@ -613,7 +628,16 @@ fn click_through(window: HWND) -> bool {
 
 impl Sink {
     fn new(flags: Flags) -> Self {
-        Self { flags, next_preview: None, region: None, shrinker: None, no_shrinker: false, staging: None }
+        Self {
+            flags,
+            next_preview: None,
+            last_copy_at: None,
+            covered_cache: None,
+            region: None,
+            shrinker: None,
+            no_shrinker: false,
+            staging: None,
+        }
     }
 
     /// Records, keeps for a screenshot and previews a captured picture; `lasting` when the
@@ -624,8 +648,30 @@ impl Sink {
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         unsafe { texture.GetDesc(&mut desc) };
         let full = (desc.Width, desc.Height);
+        shared.source_size.store((u64::from(full.0) << 32) | u64::from(full.1), Ordering::Relaxed);
+        // Read once: shown again between two reads, a frame would be neither previewed nor marked stale.
+        let hidden = shared.preview_hidden.load(Ordering::Relaxed);
+        // During active background capture (`record.is_some()` + `hidden`), throttle redundant
+        // WGC full-frame GPU copies to <=1 Hz unless a Screenshot explicitly asks for one.
+        let need_last_frame = lasting
+            || self.flags.record.is_none()
+            || !hidden
+            || shared.snapshot_wanted.swap(false, Ordering::AcqRel)
+            || self.last_copy_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(1));
         // The screenshot copy and the preview are extras: failing them must not end a recording.
-        let kept = keep_last_frame(&shared, device, context, texture, lasting).is_ok();
+        let kept = if need_last_frame {
+            let ok = keep_last_frame(&shared, device, context, texture, lasting).is_ok();
+            if ok && !lasting {
+                self.last_copy_at = Some(Instant::now());
+            }
+            if ok {
+                shared.snapshot_seq.fetch_add(1, Ordering::Release);
+                shared.snapshot_notify.notify_all();
+            }
+            ok
+        } else {
+            false
+        };
 
         if let Some(rec) = &self.flags.record {
             // Made outside the lock: the window, the mixer and the webcam take it every frame,
@@ -677,16 +723,24 @@ impl Sink {
             }
         }
 
-        // Read once: shown again between two reads, a frame would be neither previewed nor marked stale.
-        let hidden = shared.preview_hidden.load(Ordering::Relaxed);
         if let Some(interval) = self.flags.preview_interval
             && !hidden
             && let Some(next) = crate::capture::next_preview_deadline(Instant::now(), self.next_preview, interval, self.flags.fps)
         {
             self.next_preview = Some(next);
+            // Throttle Z-order window walking to ~4 Hz instead of running on every preview frame.
+            let now = Instant::now();
+            let is_covered = match self.covered_cache {
+                Some((at, val)) if now.duration_since(at) < Duration::from_millis(250) => val,
+                _ => {
+                    let val = covered(shared.window.load(Ordering::Relaxed));
+                    self.covered_cache = Some((now, val));
+                    val
+                }
+            };
             // Not made while another window hides the whole window: looked at whenever one is
             // due, so pictures come again with the first due once it shows.
-            if covered(shared.window.load(Ordering::Relaxed)) {
+            if is_covered {
                 shared.preview_stale.store(true, Ordering::Release);
             } else {
                 let _ = self.update_preview(device, context, texture, desc);
@@ -695,7 +749,8 @@ impl Sink {
             // Nothing draws the preview meanwhile: its copies are not kept.
             self.staging = None;
             self.shrinker = None;
-            if kept && self.flags.preview_interval.is_some() {
+            self.covered_cache = None;
+            if (kept || (!lasting && self.last_copy_at.is_some())) && self.flags.preview_interval.is_some() {
                 shared.preview_stale.store(true, Ordering::Release);
             }
         }
@@ -900,6 +955,10 @@ impl Session {
 
     /// Size of the source, once a frame has arrived.
     pub fn source_size(&self) -> Option<(u32, u32)> {
+        let packed = self.shared.source_size.load(Ordering::Relaxed);
+        if packed != 0 {
+            return Some(((packed >> 32) as u32, packed as u32));
+        }
         self.shared.last_frame.lock().unwrap().as_ref().map(|l| l.0.size)
     }
 
@@ -910,6 +969,15 @@ impl Session {
 
     /// The newest captured frame as RGBA pixels: (width, height, pixels).
     pub fn snapshot(&self) -> Result<(u32, u32, Vec<u8>), String> {
+        let should_wait = self.shared.last_frame.lock().unwrap().as_ref().is_some_and(|l| l.0.copy);
+        if should_wait {
+            let before = self.shared.snapshot_seq.load(Ordering::Acquire);
+            self.shared.snapshot_wanted.store(true, Ordering::Release);
+            let guard = self.shared.snapshot_lock.lock().unwrap();
+            let _ = self.shared.snapshot_notify.wait_timeout_while(guard, Duration::from_millis(35), |_| {
+                self.shared.snapshot_seq.load(Ordering::Acquire) == before
+            });
+        }
         let last = self.shared.last_frame.lock().unwrap();
         let Some(Com(last)) = last.as_ref() else {
             return Err(tr!("todavía no hay imagen de la fuente", "there is no image from the source yet").into());

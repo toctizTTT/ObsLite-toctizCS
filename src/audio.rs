@@ -151,6 +151,11 @@ impl InputShared {
         self.stop.load(Ordering::Relaxed)
     }
 
+    /// Whether samples from this input are currently recorded or drawn on meters.
+    pub(crate) fn is_active(&self) -> bool {
+        self.recorded.load(Ordering::Relaxed) || self.shown.load(Ordering::Relaxed)
+    }
+
     /// Captured interleaved stereo samples, for the meter and the mixer (denoised if asked).
     pub(crate) fn deliver(&self, mut samples: Vec<f32>) {
         // A NaN or infinite sample would silence the whole mix in the limiter. Written without a
@@ -406,7 +411,11 @@ impl Drop for Mixer {
 
 /// 16-bit PCM of `samples`, clipped to full scale.
 fn pcm(samples: &[f32]) -> Vec<u8> {
-    samples.iter().flat_map(|s| ((s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16).to_le_bytes()).collect()
+    let mut out = Vec::with_capacity(samples.len() * 2);
+    for &s in samples {
+        out.extend_from_slice(&((s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16).to_le_bytes());
+    }
+    out
 }
 
 /// Whether a peak going from `before` to `now` is sound starting after silence, on a meter that

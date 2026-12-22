@@ -624,4 +624,8 @@ pub const TEXT: &[(&str, &str)] = &[
     ("Set trim Start at current Playhead", "Schnittanfang auf aktuelle Position setzen"),
     ("Set End ]", "Ende ]"),
     ("Set trim End at current Playhead", "Schnittende auf aktuelle Position setzen"),
+    ("Warning: falling back to CPU software encoder (may lower game FPS).", "Warnung: Rückfall auf CPU-Software-Encoder (kann Spiel-FPS senken)."),
+    ("CPU Encoder", "CPU-Encoder"),
+    ("Software CPU encoding active ({}): uses high CPU and can drop game FPS.", "CPU-Software-Codierung aktiv ({}): hohe CPU-Last, kann Spiel-FPS senken."),
+    ("Hardware GPU encoding active: {}", "Hardware-GPU-Codierung aktiv: {}"),
 ];

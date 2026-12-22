@@ -372,6 +372,7 @@ pub struct H264 {
     avcc: OnceCell<Vec<u8>>,
     _manager: Option<IMFDXGIDeviceManager>,
     pub name: String,
+    pub is_hardware: bool,
     /// Last: shuts the encoder down once everything above is released.
     _activated: Activated,
 }
@@ -555,6 +556,7 @@ impl H264 {
                 avcc: OnceCell::new(),
                 _manager: manager,
                 name,
+                is_hardware: hardware,
                 _activated: activated,
             })
         }

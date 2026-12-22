@@ -14,15 +14,16 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::RECT;
+use windows::Win32::Foundation::{CloseHandle, HANDLE, RECT};
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_BOX, D3D11_QUERY_DESC, D3D11_QUERY_EVENT,
-    D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread,
-    ID3D11Query, ID3D11RenderTargetView, ID3D11Texture2D,
+    D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_BOX, D3D11_FENCE_FLAG_NONE, D3D11_QUERY_DESC,
+    D3D11_QUERY_EVENT, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, ID3D11Device, ID3D11Device5, ID3D11DeviceContext,
+    ID3D11DeviceContext4, ID3D11Fence, ID3D11Multithread, ID3D11Query, ID3D11RenderTargetView, ID3D11Texture2D,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
-use windows::core::{BOOL, Interface};
+use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+use windows::core::{BOOL, Interface, PCWSTR};
 
 use crate::camera::{self, PixelRect, Place};
 use crate::capture::{EncoderOptions, Placement, placement};
@@ -73,6 +74,33 @@ unsafe impl<T> Sync for Com<T> {}
 pub type Outputs = media::Outputs<Mp4>;
 pub type PendingFile = media::PendingFile<Mp4>;
 
+/// Synchronization primitive used to wait until the GPU has finished converting a canvas frame.
+/// Prefers an OS event-backed `ID3D11Fence` (zero polling) with a `D3D11_QUERY_EVENT` fallback.
+enum GpuSync {
+    Fence {
+        fence: Com<ID3D11Fence>,
+        context: Com<ID3D11DeviceContext4>,
+        event: HANDLE,
+        seq: AtomicU64,
+    },
+    Query(Com<ID3D11Query>),
+}
+
+unsafe impl Send for GpuSync {}
+unsafe impl Sync for GpuSync {}
+
+impl Drop for GpuSync {
+    fn drop(&mut self) {
+        if let Self::Fence { event, .. } = self
+            && !event.is_invalid()
+        {
+            unsafe {
+                let _ = CloseHandle(*event);
+            }
+        }
+    }
+}
+
 /// The picture being recorded: capture plus webcam, at the capture (or region) size.
 struct Canvas {
     texture: Com<ID3D11Texture2D>,
@@ -80,7 +108,7 @@ struct Canvas {
     context: Com<ID3D11DeviceContext>,
     converter: Com<Converter>,
     /// Signals when the GPU has finished a conversion.
-    converted: Com<ID3D11Query>,
+    converted: GpuSync,
     /// Set once the first frame has been drawn.
     ready: AtomicBool,
     /// Counts what is drawn on the canvas (a frame, the webcam), under `lock`: a frame due when
@@ -179,21 +207,36 @@ impl Canvas {
     fn snapshot(&self, slot: usize) -> windows::core::Result<u64> {
         let ctx = &self.context.0;
         let drawn;
+        let mut fence_target = None;
         unsafe {
             {
                 let _gpu = self.lock.lock().unwrap();
                 drawn = self.drawn.load(Ordering::Relaxed);
                 self.converter.0.convert(slot)?;
-                ctx.End(&self.converted.0);
+                match &self.converted {
+                    GpuSync::Fence { fence, context, event, seq } => {
+                        let next = seq.fetch_add(1, Ordering::Relaxed) + 1;
+                        context.0.Signal(&fence.0, next)?;
+                        fence.0.SetEventOnCompletion(next, *event)?;
+                        fence_target = Some(*event);
+                    }
+                    GpuSync::Query(query) => {
+                        ctx.End(&query.0);
+                    }
+                }
                 ctx.Flush();
             }
-            for _ in 0..50 {
-                let mut done = BOOL(0);
-                let data = Some((&raw mut done).cast());
-                if ctx.GetData(&self.converted.0, data, size_of::<BOOL>() as u32, 0).is_ok() && done.as_bool() {
-                    break;
+            if let Some(event) = fence_target {
+                WaitForSingleObject(event, 50);
+            } else if let GpuSync::Query(query) = &self.converted {
+                for _ in 0..50 {
+                    let mut done = BOOL(0);
+                    let data = Some((&raw mut done).cast());
+                    if ctx.GetData(&query.0, data, size_of::<BOOL>() as u32, 0).is_ok() && done.as_bool() {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(1));
                 }
-                thread::sleep(Duration::from_millis(1));
             }
         }
         Ok(drawn)
@@ -235,6 +278,7 @@ pub struct Encoder {
     stretch_16_9: bool,
     /// Name of the H.264 encoder in use, for diagnostics.
     encoder_name: String,
+    is_hardware: bool,
     /// Dropped last, after everything that uses Media Foundation.
     _media: Media,
 }
@@ -270,6 +314,7 @@ impl Encoder {
                 tr!("no se pudo iniciar el codificador H.264: {}", "could not start the H.264 encoder: {}", e)
             })?;
         let encoder_name = h264.name.clone();
+        let is_hardware = h264.is_hardware;
         let requested_aac = s.options.audio_bitrate_kbps.max(96) * 1000;
         let aacs = (0..s.audio_tracks)
             .map(|_| Aac::new(requested_aac, log_enabled).map(Com))
@@ -344,6 +389,7 @@ impl Encoder {
             scaler: Mutex::new(None),
             stretch_16_9: s.stretch_16_9,
             encoder_name,
+            is_hardware,
             _media: media,
         })
     }
@@ -379,7 +425,6 @@ impl Encoder {
                 let (x, y, _, _) = overlay.rect;
                 ctx.CopySubresourceRegion(dst, 0, x, y, 0, &overlay.picture.0, 0, None);
             }
-            ctx.Flush();
         }
         canvas.drawn.fetch_add(1, Ordering::Release);
         canvas.ready.store(true, Ordering::Release);
@@ -436,6 +481,10 @@ impl Encoder {
 
     pub fn name(&self) -> &str {
         &self.encoder_name
+    }
+
+    pub fn is_hardware(&self) -> bool {
+        self.is_hardware
     }
 
     /// A block of 16-bit PCM for audio track `track` (see `audio::Mixer`).
@@ -531,19 +580,40 @@ fn create_canvas(device: &ID3D11Device, size: (u32, u32), output: (u32, u32)) ->
         target: Com(target),
         context: Com(context),
         converter: Com(converter),
-        converted: Com(converted),
+        converted,
         ready: AtomicBool::new(false),
         drawn: AtomicU64::new(0),
         lock: Mutex::new(()),
     })
 }
 
-/// The canvas's texture, the view to draw into it, the query that tells when a conversion is done
+/// Tries to create a fence + OS event for zero-polling GPU wait; falls back to `D3D11_QUERY_EVENT`.
+fn make_gpu_sync(device: &ID3D11Device, context: &ID3D11DeviceContext) -> windows::core::Result<GpuSync> {
+    if let (Ok(dev5), Ok(ctx4)) = (device.cast::<ID3D11Device5>(), context.cast::<ID3D11DeviceContext4>()) {
+        let mut fence: Option<ID3D11Fence> = None;
+        if unsafe { dev5.CreateFence(0, D3D11_FENCE_FLAG_NONE, &mut fence) }.is_ok()
+            && let Some(fence) = fence
+            && let Ok(event) = unsafe { CreateEventW(None, false, false, PCWSTR::null()) }
+        {
+            return Ok(GpuSync::Fence {
+                fence: Com(fence),
+                context: Com(ctx4),
+                event,
+                seq: AtomicU64::new(0),
+            });
+        }
+    }
+    let mut query = None;
+    unsafe { device.CreateQuery(&D3D11_QUERY_DESC { Query: D3D11_QUERY_EVENT, MiscFlags: 0 }, Some(&mut query))? };
+    Ok(GpuSync::Query(Com(query.expect("CreateQuery returned no query"))))
+}
+
+/// The canvas's texture, the view to draw into it, the sync primitive that tells when a conversion is done
 /// and the device's immediate context.
 fn canvas_texture(
     device: &ID3D11Device,
     (w, h): (u32, u32),
-) -> windows::core::Result<(ID3D11Texture2D, ID3D11RenderTargetView, ID3D11Query, ID3D11DeviceContext)> {
+) -> windows::core::Result<(ID3D11Texture2D, ID3D11RenderTargetView, GpuSync, ID3D11DeviceContext)> {
     let desc = D3D11_TEXTURE2D_DESC {
         Width: w,
         Height: h,
@@ -558,22 +628,24 @@ fn canvas_texture(
     };
     let mut texture = None;
     let mut target = None;
-    let mut converted = None;
+    let context;
+    let sync;
     unsafe {
         // Capture, the frame producer, the encoder and the window all use this device's immediate
         // context: safe only with its own lock on. Turned on here, not left to the screenshot copy
         // that also needs it, whose failure is ignored.
-        let _ = device.GetImmediateContext()?.cast::<ID3D11Multithread>()?.SetMultithreadProtected(true);
+        context = device.GetImmediateContext()?;
+        let _ = context.cast::<ID3D11Multithread>()?.SetMultithreadProtected(true);
         device.CreateTexture2D(&desc, None, Some(&mut texture))?;
         let texture = texture.as_ref().expect("CreateTexture2D returned no texture");
         device.CreateRenderTargetView(texture, None, Some(&mut target))?;
-        device.CreateQuery(&D3D11_QUERY_DESC { Query: D3D11_QUERY_EVENT, MiscFlags: 0 }, Some(&mut converted))?;
+        sync = make_gpu_sync(device, &context)?;
     }
     Ok((
         texture.expect("CreateTexture2D returned no texture"),
         target.expect("CreateRenderTargetView returned no view"),
-        converted.expect("CreateQuery returned no query"),
-        unsafe { device.GetImmediateContext()? },
+        sync,
+        context,
     ))
 }
 

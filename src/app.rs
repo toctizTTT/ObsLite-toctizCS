@@ -399,6 +399,8 @@ pub struct App {
     jobs: Vec<JoinHandle<Status>>,
     /// Output files named this run, which may not exist yet.
     named: HashSet<PathBuf>,
+    /// Whether the active encoder's hardware/software status has been checked for fallback warning.
+    encoder_checked: bool,
 }
 
 impl App {
@@ -510,6 +512,7 @@ impl App {
             repairing: None,
             jobs: Vec::new(),
             named: HashSet::new(),
+            encoder_checked: false,
         };
         // Still hidden: shown where it was, not first where the system puts a new window.
         #[cfg(windows)]
@@ -1256,6 +1259,7 @@ impl App {
         };
         let inputs: Vec<_> =
             [&self.system, &self.mic, &self.app_audio].into_iter().flatten().map(|i| i.shared.clone()).collect();
+        self.encoder_checked = false;
         let opts = SessionOptions {
             source,
             fps: self.config.fps,
@@ -1834,9 +1838,30 @@ impl App {
         }
         self.camera_ended();
         self.audio_ended();
-        self.cpu.update();
-        let recording = matches!(self.rec, RecState::Active { recording: Some(_), .. });
-        self.disk.update(recording.then_some(self.config.output_dir.as_path()));
+        let enc_is_hw = if !self.encoder_checked {
+            self.active_session()
+                .filter(|s| s.shared.encoder_ready.load(Ordering::Acquire))
+                .and_then(|s| s.shared.encoder.lock().unwrap().as_ref().map(|enc| enc.is_hardware()))
+        } else {
+            None
+        };
+        if let Some(is_hw) = enc_is_hw {
+            self.encoder_checked = true;
+            if !is_hw && self.config.encoder_preference != EncoderPreference::Software {
+                self.announce(failed(
+                    tr!(
+                        "Advertencia: se está usando el codificador CPU por software (el juego puede perder FPS).",
+                        "Warning: falling back to CPU software encoder (may lower game FPS)."
+                    )
+                    .into(),
+                ));
+            }
+        }
+        if !self.hidden {
+            self.cpu.update();
+            let recording = matches!(self.rec, RecState::Active { recording: Some(_), .. });
+            self.disk.update(recording.then_some(self.config.output_dir.as_path()));
+        }
     }
 
     /// `with_screen`: a new picture of the screen goes on screen in this pass.
@@ -2794,6 +2819,22 @@ impl App {
     }
 
     fn recording_indicator(&self, ui: &mut egui::Ui) {
+        if let Some(session) = self.active_session()
+            && session.shared.encoder_ready.load(Ordering::Acquire)
+            && let Some((is_hw, enc_name)) = session.shared.encoder.lock().unwrap().as_ref().map(|e| (e.is_hardware(), e.name().to_owned()))
+        {
+            if is_hw {
+                ui.label(RichText::new("GPU").small().color(GREEN))
+                    .on_hover_text(tr!("Codificación GPU por hardware activa: {}", "Hardware GPU encoding active: {}", enc_name));
+            } else {
+                ui.label(RichText::new(tr!("Codificador CPU", "CPU Encoder")).small().color(YELLOW))
+                    .on_hover_text(tr!(
+                        "La codificación por software en CPU está activa ({}): consume mucha CPU y puede bajar los FPS del juego.",
+                        "Software CPU encoding active ({}): uses high CPU and can drop game FPS.",
+                        enc_name
+                    ));
+            }
+        }
         if self.is_replaying() {
             ui.label(RichText::new(tr!("Búfer de repetición activo", "Replay buffer active")).small().color(PRIMARY_LIGHT));
         }
@@ -3692,8 +3733,13 @@ impl eframe::App for App {
         // Hidden whole by another window, the window is drawn but nothing of the preview shows:
         // the capture looks at each picture due, the camera and the refresh here at each pass (a
         // new screen picture, or within a second).
+        // Skip expensive Win32 Z-order enumeration while minimized, hidden in tray, or on Clips.
         #[cfg(windows)]
-        let covered = self.native_window.is_some_and(crate::platform::capture::covered);
+        let covered = if hidden || !self.config.preview || on_clips {
+            false
+        } else {
+            self.native_window.is_some_and(crate::platform::capture::covered)
+        };
         #[cfg(not(windows))]
         let covered = false;
         if let Some(session) = self.active_session().or(self.preview.as_ref()) {
@@ -3733,7 +3779,8 @@ impl eframe::App for App {
             self.meter_peak_hold = [[0.0; 2]; 3];
         }
         self.show_time_in_title(ctx);
-        ctx.request_repaint_after(repaint_interval(self.timer(), &self.meters));
+        let wait = if self.hidden { Duration::from_secs(5) } else { repaint_interval(self.timer(), &self.meters) };
+        ctx.request_repaint_after(wait);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
@@ -3859,7 +3906,8 @@ impl eframe::App for App {
         self.settings_dialog(&ctx, frame);
         self.update_dialog(&ctx);
         // The meters were just updated: a sound that woke the window keeps it drawing.
-        ctx.request_repaint_after(repaint_interval(self.timer(), &self.meters));
+        let wait = if self.hidden { Duration::from_secs(5) } else { repaint_interval(self.timer(), &self.meters) };
+        ctx.request_repaint_after(wait);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -5115,6 +5163,7 @@ mod tests {
             repairing: None,
             jobs: Vec::new(),
             named: HashSet::new(),
+            encoder_checked: false,
         }
     }
 

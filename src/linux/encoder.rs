@@ -387,6 +387,10 @@ impl Encoder {
         &self.name
     }
 
+    pub fn is_hardware(&self) -> bool {
+        !self.name.to_ascii_lowercase().contains("x264")
+    }
+
     /// Whether frames come on the GPU (`push_gpu_frame`) rather than in memory (`push_frame`).
     pub fn on_gpu(&self) -> bool {
         self.frames.is_some()

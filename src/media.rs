@@ -281,11 +281,17 @@ impl<M: Muxer> Outputs<M> {
             None => 0,
         };
         let start_time = ring.video[start_idx].time;
+        let mut video = Vec::with_capacity(ring.video.len().saturating_sub(start_idx));
+        video.extend(ring.video.iter().skip(start_idx).cloned());
+        // Narrow via binary search with a 1s margin so multi-track slight ordering differences stay intact.
+        let safe_audio_from = start_time.saturating_sub(TICKS_PER_SECOND);
+        let audio_scan_start = ring.audio.partition_point(|p| p.time < safe_audio_from);
+        let audio = ring.audio.iter().skip(audio_scan_start).filter(|p| p.time >= start_time).cloned().collect();
         Ok(Replay {
             video_format,
             audio_format: self.audio_format.clone(),
-            video: ring.video.iter().skip(start_idx).cloned().collect(),
-            audio: ring.audio.iter().filter(|p| p.time >= start_time).cloned().collect(),
+            video,
+            audio,
         })
     }
 
@@ -547,7 +553,12 @@ impl Ring {
         // With a later keyframe, the old video goes once that one is old enough.
         let too_long = self.video.front().is_some_and(|first| first.time < oldest_needed - self.length)
             && !self.video.iter().skip(1).any(|p| p.key);
-        let over_ram = self.max_bytes > 0 && self.bytes > self.max_bytes && !self.video.iter().skip(1).any(|p| p.key);
+        let has_min_span = self
+            .video
+            .front()
+            .zip(self.video.back())
+            .is_some_and(|(first, last)| last.time - first.time >= 2 * TICKS_PER_SECOND);
+        let over_ram = self.max_bytes > 0 && self.bytes > self.max_bytes && has_min_span && !self.video.iter().skip(1).any(|p| p.key);
         let ask = (too_long || over_ram) && !self.asked;
         self.asked |= ask;
         ask
