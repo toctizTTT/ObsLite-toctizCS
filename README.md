@@ -1,5 +1,7 @@
 # Obs Lite
 
+> **Source / Upstream:** Based on [25Dark25/ObsLite](https://github.com/25Dark25/ObsLite) (MIT License).
+
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/17716/badge)](https://www.bestpractices.dev/projects/17716)
 [![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/25Dark25/ObsLite/badge)](https://scorecard.dev/viewer/?uri=github.com/25Dark25/ObsLite)
 
