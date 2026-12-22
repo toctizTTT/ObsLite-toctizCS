@@ -630,11 +630,13 @@ fn round_dot(size: i32, background: [u8; 3], colour: [u8; 3]) -> Vec<u32> {
 unsafe extern "system" fn flash_procedure(window: HWND, message: u32, wparam: windows::Win32::Foundation::WPARAM, lparam: windows::Win32::Foundation::LPARAM) -> windows::Win32::Foundation::LRESULT {
     use windows::Win32::Foundation::{COLORREF, LRESULT, RECT};
     use windows::Win32::Graphics::Gdi::{
-        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, CreateSolidBrush, DIB_RGB_COLORS, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW,
+        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, CreateSolidBrush, DIB_RGB_COLORS, DeleteObject,
         EndPaint, FillRect, PAINTSTRUCT, SelectObject, SetBkMode, SetDIBitsToDevice, SetTextColor, TRANSPARENT,
     };
     use windows::Win32::UI::WindowsAndMessaging::{DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetClientRect, GetWindowLongPtrW, PostQuitMessage, WM_CLOSE, WM_DESTROY, WM_PAINT, WM_TIMER};
     let rgb = |r: u8, g: u8, b: u8| COLORREF(u32::from(r) | u32::from(g) << 8 | u32::from(b) << 16);
+    let mut area = RECT::default();
+    let _ = unsafe { GetClientRect(window, &mut area) };
     match message {
         WM_TIMER | WM_CLOSE => {
             let _ = unsafe { DestroyWindow(window) };
@@ -650,8 +652,6 @@ unsafe extern "system" fn flash_procedure(window: HWND, message: u32, wparam: wi
             let dc = unsafe { BeginPaint(window, &mut paint) };
             if let Some(flash) = unsafe { flash.as_mut() } {
                 let px = |points: i32| points * flash.dpi / 96;
-                let mut area = RECT::default();
-                let _ = unsafe { GetClientRect(window, &mut area) };
                 unsafe {
                     // The app's colours: grey 6 behind, red or grey 1 for the dot, light text.
                     let background = CreateSolidBrush(rgb(0x27, 0x2A, 0x33));
@@ -677,8 +677,9 @@ unsafe extern "system" fn flash_procedure(window: HWND, message: u32, wparam: wi
                     let old_font = SelectObject(dc, flash.font.into());
                     SetTextColor(dc, rgb(0xE8, 0xEA, 0xF0));
                     SetBkMode(dc, TRANSPARENT);
-                    let mut text_area = RECT { left: px(36), right: area.right - px(18), ..area };
-                    DrawTextW(dc, &mut flash.text, &mut text_area, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+                    let left = px(36);
+                    let right = (area.right - px(18)).max(left);
+                    draw_line(dc, &flash.text, left, area.top, area.bottom, right - left);
                     SelectObject(dc, old_font);
                 }
             }
@@ -875,12 +876,11 @@ fn spawn_toast_thread() -> Option<ToastHandle> {
     let pending: Arc<Mutex<Option<ToastPayload>>> = Arc::new(Mutex::new(None));
     *TOAST_STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(pending.clone());
     let (tx, rx) = mpsc::channel::<Option<isize>>();
-    let pending_thread = pending.clone();
     std::thread::Builder::new()
         .name("replay-toast".into())
         .stack_size(1024 * 1024)
         .spawn(move || {
-            toast_thread_main(pending_thread, tx);
+            toast_thread_main(tx);
         })
         .ok()?;
     let hwnd = rx.recv().ok()??;
@@ -910,10 +910,7 @@ fn make_toast_font(height_px: i32, weight: i32) -> windows::Win32::Graphics::Gdi
     }
 }
 
-fn toast_thread_main(
-    pending: std::sync::Arc<std::sync::Mutex<Option<ToastPayload>>>,
-    ready: std::sync::mpsc::Sender<Option<isize>>,
-) {
+fn toast_thread_main(ready: std::sync::mpsc::Sender<Option<isize>>) {
     use windows::Win32::Graphics::Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute};
     use windows::Win32::Graphics::Gdi::{DeleteObject, FW_NORMAL, FW_SEMIBOLD};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -958,7 +955,6 @@ fn toast_thread_main(
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &round as *const _ as _, size_of_val(&round) as u32);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, &mut state as *mut ToastWindow as isize);
     }
-    let _ = pending;
     if ready.send(Some(hwnd.0 as isize)).is_err() {
         unsafe {
             let _ = DeleteObject(state.title_font.into());

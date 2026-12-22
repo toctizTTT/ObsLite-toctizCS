@@ -17,6 +17,7 @@ mod ja;
 mod pl;
 mod pt_br;
 mod ru;
+mod vi;
 mod zh_hans;
 mod zh_hant;
 
@@ -33,6 +34,7 @@ pub enum Language {
     ChineseSimplified,
     ChineseTraditional,
     PortugueseBrazil,
+    Vietnamese,
 }
 
 /// The current language, as its discriminant.
@@ -44,7 +46,7 @@ pub static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 impl Language {
     /// In the order Settings lists them.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::German,
         Self::English,
         Self::Spanish,
@@ -53,6 +55,7 @@ impl Language {
         Self::Polish,
         Self::PortugueseBrazil,
         Self::Russian,
+        Self::Vietnamese,
         Self::Japanese,
         Self::ChineseSimplified,
         Self::ChineseTraditional,
@@ -83,6 +86,7 @@ impl Language {
             "pl" => Self::Polish,
             "pt" => Self::PortugueseBrazil,
             "ru" => Self::Russian,
+            "vi" => Self::Vietnamese,
             "ja" => Self::Japanese,
             "zh" if ["TW", "HK", "MO", "Hant"].iter().any(|r| region.starts_with(r)) => Self::ChineseTraditional,
             "zh" => Self::ChineseSimplified,
@@ -103,6 +107,7 @@ impl Language {
             0x15 => Self::Polish,
             0x16 => Self::PortugueseBrazil,
             0x19 => Self::Russian,
+            0x2A => Self::Vietnamese,
             0x11 => Self::Japanese,
             0x04 if TRADITIONAL.contains(&id) => Self::ChineseTraditional,
             0x04 => Self::ChineseSimplified,
@@ -121,6 +126,7 @@ impl Language {
             Self::Polish => "Polski",
             Self::PortugueseBrazil => "Português (Brasil)",
             Self::Russian => "Русский",
+            Self::Vietnamese => "Tiếng Việt",
             Self::Japanese => "日本語",
             Self::ChineseSimplified => "简体中文",
             Self::ChineseTraditional => "繁體中文",
@@ -152,6 +158,7 @@ impl Language {
             Self::Polish => Some(pl::TEXT),
             Self::PortugueseBrazil => Some(pt_br::TEXT),
             Self::Russian => Some(ru::TEXT),
+            Self::Vietnamese => Some(vi::TEXT),
             Self::Japanese => Some(ja::TEXT),
             Self::ChineseSimplified => Some(zh_hans::TEXT),
             Self::ChineseTraditional => Some(zh_hant::TEXT),
@@ -242,6 +249,7 @@ mod tests {
         assert_eq!(Language::from_lang_id(0x0C04), Language::ChineseTraditional); // zh-HK
         assert_eq!(Language::from_lang_id(0x0416), Language::PortugueseBrazil); // pt-BR
         assert_eq!(Language::from_lang_id(0x0816), Language::PortugueseBrazil); // pt-PT: closer than English
+        assert_eq!(Language::from_lang_id(0x042A), Language::Vietnamese); // vi-VN
         assert_eq!(Language::from_lang_id(0x042D), Language::English); // Basque: not translated
     }
 
@@ -260,6 +268,8 @@ mod tests {
         assert_eq!(Language::from_locale("pt_BR.UTF-8"), Language::PortugueseBrazil);
         assert_eq!(Language::from_locale("pt_PT"), Language::PortugueseBrazil);
         assert_eq!(Language::from_locale("ru_RU.UTF-8"), Language::Russian);
+        assert_eq!(Language::from_locale("vi_VN.UTF-8"), Language::Vietnamese);
+        assert_eq!(Language::from_locale("vi"), Language::Vietnamese);
         assert_eq!(Language::from_locale("ja_JP.UTF-8"), Language::Japanese);
         assert_eq!(Language::from_locale("zh_CN.UTF-8"), Language::ChineseSimplified);
         assert_eq!(Language::from_locale("zh"), Language::ChineseSimplified);

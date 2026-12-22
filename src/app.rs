@@ -2959,6 +2959,12 @@ fn file_dialog(frame: &eframe::Frame) -> rfd::FileDialog {
 fn settings_page(ui: &mut egui::Ui, dialog: &mut SettingsDialog, system: &[Device], mic: &[Device], frame: &eframe::Frame, bg_error: Option<&str>) {
     let SettingsDialog { draft: c, page, capturing } = dialog;
     let grid = |id: &str| egui::Grid::new(id).num_columns(2).spacing([16.0, 10.0]);
+    let label_tip = |ui: &mut egui::Ui, text: &str, tip: &str| {
+        ui.horizontal(|ui| {
+            ui.label(text);
+            info_badge(ui, tip);
+        });
+    };
     match page {
         SettingsPage::General => {
             group_title(ui, tr!("General", "General"));
@@ -2976,29 +2982,71 @@ fn settings_page(ui: &mut egui::Ui, dialog: &mut SettingsDialog, system: &[Devic
                 };
                 combo(ui, "language", &mut c.language, &options, name, 260.0);
                 ui.end_row();
-                ui.label(tr!("Bandeja del sistema", "System Tray"));
+                label_tip(
+                    ui,
+                    tr!("Bandeja del sistema", "System Tray"),
+                    tr!(
+                        "Al minimizar (si está activo) o pulsar la X de la ventana, Obs Lite se oculta en la bandeja del sistema sin cerrar la grabación ni el Replay Buffer. Usa Exit en la bandeja para salir.",
+                        "When minimizing (if enabled) or clicking X, Obs Lite hides to the System Tray instead of quitting so Replay Buffer and hotkeys keep running. Use Exit in tray to quit."
+                    ),
+                );
                 ui.checkbox(&mut c.minimize_to_tray, tr!("Minimizar a la bandeja del sistema", "Minimize to the system tray"));
                 ui.end_row();
-                ui.label(tr!("Notificaciones", "Notifications"));
+                label_tip(
+                    ui,
+                    tr!("Notificaciones", "Notifications"),
+                    tr!(
+                        "Muestra avisos de sistema cuando se inicia o detiene la grabación o el Replay Buffer.",
+                        "Shows Windows Toast notifications and hotkey notices when recording or Replay Buffer starts/stops."
+                    ),
+                );
                 ui.checkbox(&mut c.notifications, tr!("Mostrar notificaciones", "Show notifications"));
                 ui.end_row();
                 // Neither applies on Linux: the Flatpak has no network access, and Wayland
                 // cannot keep a window out of screen captures.
                 if cfg!(windows) {
-                    ui.label(tr!("Inicio", "Startup"));
+                    label_tip(
+                        ui,
+                        tr!("Inicio", "Startup"),
+                        tr!(
+                            "Registra Obs Lite con --minimized en el inicio de usuario (HKCU\\...\\Run, sin administrador).",
+                            "Adds this exe with --minimized to HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run (no Admin required)."
+                        ),
+                    );
                     ui.checkbox(&mut c.start_with_windows, tr!("Iniciar con Windows (minimizado)", "Start with Windows (minimized)"));
                     ui.end_row();
-                    ui.label("");
+                    label_tip(
+                        ui,
+                        tr!("Replay automático", "Auto Replay Buffer"),
+                        tr!(
+                            "Inicia el Replay Buffer automáticamente al abrir la app (incluso oculta en la bandeja), reintentando hasta 3 veces si el dispositivo aún no está listo.",
+                            "Automatically starts the Replay Buffer on launch (including when minimized to tray), retrying up to 3 times (2 s apart) if capture devices are not ready yet."
+                        ),
+                    );
                     ui.checkbox(&mut c.auto_start_replay, tr!("Iniciar búfer de repetición al abrir", "Start Replay Buffer automatically on launch"));
                     ui.end_row();
                     ui.label(tr!("Actualizaciones", "Updates"));
                     ui.checkbox(&mut c.check_updates, tr!("Buscar versiones nuevas al iniciar", "Check for new versions at startup"));
                     ui.end_row();
-                    ui.label(tr!("Captura", "Capture"));
+                    label_tip(
+                        ui,
+                        tr!("Captura", "Capture"),
+                        tr!(
+                            "Evita que la propia ventana de Obs Lite aparezca en la grabación o en la vista previa (Windows 10 2004+ / Windows 11).",
+                            "Excludes the Obs Lite window from screen captures and previews (requires Windows 10 2004+ / Windows 11)."
+                        ),
+                    );
                     ui.checkbox(&mut c.hide_from_capture, tr!("Ocultar Obs Lite de la captura de pantalla", "Hide Obs Lite from screen capture"));
                     ui.end_row();
                 } else {
-                    ui.label(tr!("Inicio", "Startup"));
+                    label_tip(
+                        ui,
+                        tr!("Replay automático", "Auto Replay Buffer"),
+                        tr!(
+                            "Inicia el Replay Buffer automáticamente al abrir la app (incluso oculta en la bandeja), reintentando hasta 3 veces si el dispositivo aún no está listo.",
+                            "Automatically starts the Replay Buffer on launch (including when minimized to tray), retrying up to 3 times (2 s apart) if capture devices are not ready yet."
+                        ),
+                    );
                     ui.checkbox(&mut c.auto_start_replay, tr!("Iniciar búfer de repetición al abrir", "Start Replay Buffer automatically on launch"));
                     ui.end_row();
                 }
@@ -3006,7 +3054,14 @@ fn settings_page(ui: &mut egui::Ui, dialog: &mut SettingsDialog, system: &[Devic
             ui.add_space(10.0);
             group_title(ui, tr!("Apariencia / Fondo", "Appearance / Background"));
             grid("appearance").show(ui, |ui| {
-                ui.label(tr!("Imagen de fondo", "Background Image"));
+                label_tip(
+                    ui,
+                    tr!("Imagen de fondo", "Background Image"),
+                    tr!(
+                        "La imagen (.png, .jpg, .jpeg, .webp) se decodifica y redimensiona una sola vez y queda en caché; no consume CPU cuando está en la bandeja.",
+                        "Local image (.png, .jpg, .jpeg, .webp) is decoded and downscaled once into a cached texture; zero per-frame decoding and zero rendering while in tray."
+                    ),
+                );
                 ui.horizontal(|ui| {
                     let shown = c.background_image.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
                     let mut text = shown;
@@ -3023,7 +3078,14 @@ fn settings_page(ui: &mut egui::Ui, dialog: &mut SettingsDialog, system: &[Devic
                     }
                 });
                 ui.end_row();
-                ui.label(tr!("Oscurecimiento", "Overlay Dim"));
+                label_tip(
+                    ui,
+                    tr!("Oscurecimiento", "Overlay Dim"),
+                    tr!(
+                        "Capa oscura sobre el fondo para mantener legibles los textos, botones y el Audio Mixer.",
+                        "Darkens the background image so labels, buttons, and Audio Mixer meters stay legible."
+                    ),
+                );
                 ui.add(egui::Slider::new(&mut c.background_dim, 0.0..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
                 ui.end_row();
                 ui.label(tr!("Modo de ajuste", "Display Mode"));
@@ -3057,8 +3119,20 @@ fn settings_page(ui: &mut egui::Ui, dialog: &mut SettingsDialog, system: &[Devic
                     }
                 });
                 ui.end_row();
-                ui.label(tr!("Calidad de grabación", "Recording Quality"));
-                combo(ui, "quality", &mut c.quality, &Quality::ALL, |q| q.label().into(), 340.0);
+                label_tip(
+                    ui,
+                    tr!("Calidad de grabación", "Recording Quality"),
+                    tr!(
+                        "Ajusta el bitrate automáticamente según resolución y FPS, salvo que fijes un Video Bitrate manual en Advanced.",
+                        "Automatically scales Video Bitrate from resolution and FPS unless a manual Video Bitrate (> 0) is set in Advanced."
+                    ),
+                );
+                ui.horizontal(|ui| {
+                    combo(ui, "quality", &mut c.quality, &Quality::ALL, |q| q.label().into(), 260.0);
+                    if c.video_bitrate_kbps > 0 {
+                        ui.label(RichText::new(tr!("(Manual: {} Kbps)", "(Advanced: {} Kbps)", c.video_bitrate_kbps)).small().color(YELLOW));
+                    }
+                });
                 ui.end_row();
                 ui.label(tr!("Formato de grabación", "Recording Format"));
                 ui.label("MP4");
@@ -3066,18 +3140,28 @@ fn settings_page(ui: &mut egui::Ui, dialog: &mut SettingsDialog, system: &[Devic
                 ui.label(tr!("Codificador", "Encoder"));
                 ui.label(c.encoder_preference.label());
                 ui.end_row();
-                ui.label(tr!("Pistas de audio", "Audio Tracks"));
-                ui.checkbox(&mut c.separate_audio_tracks, tr!("Cada fuente en su pista, además de la mezcla", "Each source on its own track, plus the mix"))
-                    .on_hover_text(tr!(
-                        "Para editar después: Audio del escritorio, Mic/Aux y la aplicación, las que estén en uso, cada una con su volumen, y la mezcla como última pista, que es la que suena en los reproductores.",
+                label_tip(
+                    ui,
+                    tr!("Pistas de audio", "Audio Tracks"),
+                    tr!(
+                        "Para editar después: Desktop Audio, Mic/Aux y aplicación cada una en su pista, y la mezcla al final.",
                         "For editing later: Desktop Audio, Mic/Aux and the application, those in use, each at its volume, and the mix as the last track, which is what players play."
-                    ));
+                    ),
+                );
+                ui.checkbox(&mut c.separate_audio_tracks, tr!("Cada fuente en su pista, además de la mezcla", "Each source on its own track, plus the mix"));
                 ui.end_row();
             });
             ui.add_space(8.0);
             group_title(ui, tr!("Búfer de repetición", "Replay Buffer"));
             grid("replay").show(ui, |ui| {
-                ui.label(tr!("Duración", "Maximum Replay Time"));
+                label_tip(
+                    ui,
+                    tr!("Duración", "Maximum Replay Time"),
+                    tr!(
+                        "Segundos guardados continuamente en memoria RAM (de 10 s a 15 min) para guardar al instante con Save Replay.",
+                        "Seconds kept continuously in RAM (10 s to 15 min) for instant saving via Save Replay."
+                    ),
+                );
                 ui.horizontal(|ui| {
                     ui.add(egui::Slider::new(&mut c.replay_seconds, 10..=900).show_value(false));
                     ui.add(egui::DragValue::new(&mut c.replay_seconds).range(10..=900).suffix(" s"));
@@ -3086,7 +3170,14 @@ fn settings_page(ui: &mut egui::Ui, dialog: &mut SettingsDialog, system: &[Devic
                     }
                 });
                 ui.end_row();
-                ui.label(tr!("Límite máx. RAM", "Max RAM Limit"));
+                label_tip(
+                    ui,
+                    tr!("Límite máx. RAM", "Max RAM Limit"),
+                    tr!(
+                        "Tope máximo de memoria RAM para el Replay Buffer. Si se supera, descarta los intervalos más antiguos para evitar saturar sistemas con 8 GB de RAM.",
+                        "Hard RAM cap for the Replay Buffer. Oldest keyframe chunks are dropped automatically above this limit to prevent OOM on 8 GB systems."
+                    ),
+                );
                 let (ew, eh) = c.resolution.apply((1920, 1080));
                 let video_bps = if c.video_bitrate_kbps > 0 { c.video_bitrate_kbps * 1000 } else { c.quality.bitrate(ew, eh, c.fps) };
                 let audio_bps = c.audio_bitrate_kbps * 1000;
@@ -3098,7 +3189,14 @@ fn settings_page(ui: &mut egui::Ui, dialog: &mut SettingsDialog, system: &[Devic
                     ui.label(RichText::new(format!("≈ {est_mb:.1} MB")).small().color(color));
                 });
                 ui.end_row();
-                ui.label(tr!("Carpeta de clips", "Replay Folder"));
+                label_tip(
+                    ui,
+                    tr!("Carpeta de clips", "Replay Folder"),
+                    tr!(
+                        "Carpeta propia para guardar clips de Replay; si queda vacía usa la ruta de grabación principal.",
+                        "Optional separate save folder for Replay clips; leave empty to use the main Recording Path."
+                    ),
+                );
                 ui.horizontal(|ui| {
                     let mut path = c.replay_dir.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
                     let field = egui::TextEdit::singleline(&mut path).desired_width(210.0).hint_text(tr!("Igual que grabación", "Default recording folder"));
@@ -3118,7 +3216,14 @@ fn settings_page(ui: &mut egui::Ui, dialog: &mut SettingsDialog, system: &[Devic
                 ui.label(tr!("Prefijo de archivo", "Filename Prefix"));
                 ui.add(egui::TextEdit::singleline(&mut c.replay_prefix).desired_width(200.0).hint_text("Replay_"));
                 ui.end_row();
-                ui.label(tr!("Pop-up clip guardado", "Clip Saved Pop-up"));
+                label_tip(
+                    ui,
+                    tr!("Pop-up clip guardado", "Clip Saved Pop-up"),
+                    tr!(
+                        "Ventana Win32 GDI ligera y reutilizable (WS_EX_NOACTIVATE | WS_EX_TRANSPARENT): muestra el clip guardado encima de juegos sin robar foco ni ratón/teclado.",
+                        "Single reusable Win32 GDI overlay (WS_EX_NOACTIVATE | WS_EX_TRANSPARENT) that never steals game focus; red border on error."
+                    ),
+                );
                 ui.checkbox(&mut c.replay_toast_enabled, tr!("Mostrar aviso Win32 (no roba foco)", "Show priority Win32 GDI toast (no focus steal)"));
                 ui.end_row();
                 ui.label(tr!("Posición", "Position"));
@@ -3141,7 +3246,14 @@ fn settings_page(ui: &mut egui::Ui, dialog: &mut SettingsDialog, system: &[Devic
                 ui.label(tr!("Dispositivo de audio Mic/auxiliar", "Mic/Auxiliary Audio"));
                 device_combo(ui, "micdev", &mut c.mic, &mut c.mic_device, mic);
                 ui.end_row();
-                ui.label("");
+                label_tip(
+                    ui,
+                    tr!("Supresión de ruido", "Noise Suppression"),
+                    tr!(
+                        "Filtra ruido de fondo del micrófono (teclado, ventilador) en tiempo real usando RNNoise.",
+                        "Filters background mic noise (keyboard, fan) in real time using RNNoise."
+                    ),
+                );
                 ui.checkbox(&mut c.mic_denoise, tr!("Supresión de ruido del micrófono (RNNoise)", "Microphone noise suppression (RNNoise)"));
                 ui.end_row();
             });
@@ -3149,13 +3261,37 @@ fn settings_page(ui: &mut egui::Ui, dialog: &mut SettingsDialog, system: &[Devic
         SettingsPage::Video => {
             group_title(ui, tr!("Vídeo", "Video"));
             grid("video").show(ui, |ui| {
-                ui.label(tr!("Resolución de salida (Escalada)", "Output (Scaled) Resolution"));
+                label_tip(
+                    ui,
+                    tr!("Resolución de salida (Escalada)", "Output (Scaled) Resolution"),
+                    tr!(
+                        "Escala en GPU la salida final de grabación y Replay Buffer; Native conserva la resolución original.",
+                        "GPU-scales recording and Replay Buffer output; Native keeps the captured source size."
+                    ),
+                );
                 combo(ui, "res", &mut c.resolution, &Resolution::ALL, |r| r.label().into(), 200.0);
                 ui.end_row();
-                ui.label(tr!("Valores comunes de FPS", "Common FPS Values"));
-                combo(ui, "fps", &mut c.fps, &[30, 60, 120], |f| f.to_string(), 200.0);
+                label_tip(
+                    ui,
+                    tr!("Valores comunes de FPS", "Common FPS Values"),
+                    tr!(
+                        "Elige 30/60/120 FPS o ajusta un valor exacto (15–240 FPS) para grabación y Replay Buffer.",
+                        "Pick a common preset (30/60/120) or type any target rate between 15 and 240 FPS."
+                    ),
+                );
+                ui.horizontal(|ui| {
+                    combo(ui, "fps", &mut c.fps, &[30, 60, 120], |f| f.to_string(), 110.0);
+                    ui.add(egui::DragValue::new(&mut c.fps).range(15..=240).suffix(" fps"));
+                });
                 ui.end_row();
-                ui.label(tr!("FPS de la vista previa", "Preview FPS"));
+                label_tip(
+                    ui,
+                    tr!("FPS de la vista previa", "Preview FPS"),
+                    tr!(
+                        "Frecuencia de refresco de la Preview en pantalla; no afecta al vídeo grabado.",
+                        "Refresh rate of the UI Preview only; does not affect recorded video FPS."
+                    ),
+                );
                 combo(ui, "preview_fps", &mut c.preview_fps, &[5, 10, 15, 30], |f| f.to_string(), 200.0);
                 ui.end_row();
             });
@@ -3234,62 +3370,111 @@ fn settings_page(ui: &mut egui::Ui, dialog: &mut SettingsDialog, system: &[Devic
             ui.add_space(8.0);
             group_title(ui, tr!("Vídeo y codificador", "Video & Encoder"));
             grid("adv_video").show(ui, |ui| {
-                ui.label(tr!("Codificador", "Encoder"));
+                label_tip(
+                    ui,
+                    tr!("Codificador", "Encoder"),
+                    tr!(
+                        "Elige el backend H.264 preferido (QuickSync, NVENC, AMF o Software CPU). Si no existe en el sistema, pasa automáticamente a Auto.",
+                        "Prioritizes the chosen H.264 MFT backend (Intel QuickSync, NVIDIA NVENC, AMD AMF, or CPU Software); falls back automatically if unavailable."
+                    ),
+                );
                 combo(ui, "adv_enc", &mut c.encoder_preference, &EncoderPreference::ALL, |e| e.label().into(), 220.0);
                 ui.end_row();
-                ui.label(tr!("Bitrate de vídeo", "Video Bitrate"));
+                label_tip(
+                    ui,
+                    tr!("Bitrate de vídeo", "Video Bitrate"),
+                    tr!(
+                        "Bitrate fijo en Kbps (0 = automático según Recording Quality en Output). No aplica en modo CQP.",
+                        "Target Video Bitrate in Kbps (0 = Auto from Quality preset). Ignored when Rate Control is CQP."
+                    ),
+                );
                 ui.horizontal(|ui| {
                     ui.add(egui::DragValue::new(&mut c.video_bitrate_kbps).range(0..=100_000).speed(100.0).suffix(" Kbps"));
                     let hint = if c.video_bitrate_kbps == 0 { tr!("(Automático)", "(0 = Auto)") } else { tr!("(Manual)", "(Manual)") };
                     ui.label(RichText::new(hint).small().color(TEXT_MUTED));
                 });
                 ui.end_row();
-                ui.label(tr!("Control de tasa", "Rate Control"));
+                label_tip(
+                    ui,
+                    tr!("Control de tasa", "Rate Control"),
+                    tr!(
+                        "VBR: bitrate variable equilibrado. CBR: bitrate constante. CQP: calidad constante (depende del soporte del driver).",
+                        "VBR: variable bitrate. CBR: constant bitrate. CQP: constant quality (if supported by the GPU encoder driver)."
+                    ),
+                );
                 combo(ui, "adv_rc", &mut c.rate_control, &RateControl::ALL, |r| r.label().into(), 220.0);
                 ui.end_row();
-                ui.label(tr!("Intervalo de keyframe", "Keyframe Interval"));
+                label_tip(
+                    ui,
+                    tr!("Intervalo de keyframe", "Keyframe Interval"),
+                    tr!(
+                        "Segundos entre keyframes (GOP). 2 s es lo recomendado para cortes limpios en Replay Buffer y búsqueda rápida.",
+                        "Seconds between keyframes (GOP). 2 s is recommended for clean Replay Buffer cuts and fast seeking."
+                    ),
+                );
                 ui.add(egui::DragValue::new(&mut c.keyframe_interval_secs).range(1..=10).suffix(" s"));
                 ui.end_row();
-                ui.label(tr!("Preset", "Preset"));
+                label_tip(
+                    ui,
+                    tr!("Preset", "Preset"),
+                    tr!(
+                        "Low Latency prioriza baja latencia (≤60 fps). Balanced y Quality suben calidad/compresión a costa de más carga en el encoder.",
+                        "Low Latency minimizes encoding delay (≤60 fps). Balanced and Quality trade latency for higher compression quality."
+                    ),
+                );
                 combo(ui, "adv_preset", &mut c.encoder_preset, &EncoderPreset::ALL, |p| p.label().into(), 220.0);
-                ui.end_row();
-                ui.label(tr!("FPS objetivo", "Target FPS"));
-                ui.add(egui::DragValue::new(&mut c.fps).range(15..=240).suffix(" fps"));
-                ui.end_row();
-                ui.label(tr!("Resolución de salida", "Output Resolution"));
-                combo(ui, "adv_res", &mut c.resolution, &Resolution::ALL, |r| r.label().into(), 220.0);
                 ui.end_row();
             });
             ui.add_space(8.0);
             group_title(ui, tr!("Audio", "Audio"));
             grid("adv_audio").show(ui, |ui| {
-                ui.label(tr!("Bitrate de audio", "Audio Bitrate"));
+                label_tip(
+                    ui,
+                    tr!("Bitrate de audio", "Audio Bitrate"),
+                    tr!(
+                        "Bitrate AAC para las pistas de audio. El codificador AAC de Windows suele admitir hasta 192 kbps (256/320 bajan a 192 si son rechazados).",
+                        "AAC audio bitrate. Windows' built-in AAC encoder typically caps at 192 kbps (higher values fall back to 192 kbps if rejected)."
+                    ),
+                );
                 combo(ui, "adv_aud_br", &mut c.audio_bitrate_kbps, &AUDIO_BITRATES_KBPS, |b| format!("{b} kbps"), 160.0);
                 ui.end_row();
             });
-            ui.label(
-                RichText::new(tr!(
-                    "Nota: el codificador AAC de Windows suele aceptar hasta 192 kbps; valores mayores bajan a 192 kbps.",
-                    "Note: Windows built-in AAC encoder typically supports up to 192 kbps; higher values fall back to 192 kbps."
-                ))
-                .small()
-                .color(TEXT_MUTED),
-            );
             ui.add_space(8.0);
             group_title(ui, tr!("Sistema y rendimiento", "System & Performance"));
             grid("adv_sys").show(ui, |ui| {
                 if cfg!(windows) {
-                    ui.label(tr!("Prioridad del proceso", "Process Priority"));
+                    label_tip(
+                        ui,
+                        tr!("Prioridad del proceso", "Process Priority"),
+                        tr!(
+                            "Aumentar la prioridad ayuda a evitar caídas de FPS en grabación cuando un juego usa el 100% de CPU; Above Normal es la opción más segura.",
+                            "Raising Process Priority helps avoid encoder frame drops when a game saturates the CPU; Above Normal is safest."
+                        ),
+                    );
                     combo(ui, "adv_prio", &mut c.process_priority, &ProcessPriority::ALL, |p| p.label().into(), 220.0);
                     ui.end_row();
                 }
-                ui.label(tr!("Vista previa en bandeja", "Tray Preview"));
+                label_tip(
+                    ui,
+                    tr!("Vista previa en bandeja", "Tray Preview"),
+                    tr!(
+                        "Detiene el renderizado y reescalado de la Preview cuando la ventana está minimizada o en la bandeja del sistema para ahorrar GPU/CPU.",
+                        "Pauses Preview capture readbacks and UI scaling while minimized or hidden in tray to save CPU/GPU."
+                    ),
+                );
                 ui.checkbox(
                     &mut c.auto_disable_preview_in_tray,
                     tr!("Desactivar vista previa al minimizar / en bandeja", "Auto-disable Preview when minimized / in tray"),
                 );
                 ui.end_row();
-                ui.label(tr!("Diagnóstico", "Diagnostics"));
+                label_tip(
+                    ui,
+                    tr!("Diagnóstico", "Diagnostics"),
+                    tr!(
+                        "Registra el encoder seleccionado, los parámetros aceptados/rechazados por el driver y errores en encoder.log.",
+                        "Logs selected encoder, driver-accepted/rejected settings, fallbacks, and errors to encoder.log next to settings.json."
+                    ),
+                );
                 ui.checkbox(&mut c.encoder_log, tr!("Guardar log de errores del codificador (encoder.log)", "Log encoder diagnostics and errors (encoder.log)"));
                 ui.end_row();
             });
@@ -3837,6 +4022,18 @@ fn group_title(ui: &mut egui::Ui, title: &str) {
 }
 
 /// A title, in the semibold title font once the fonts are loaded.
+/// Circular `!` info badge showing a tooltip explaining a feature on hover.
+fn info_badge(ui: &mut egui::Ui, tip: &str) {
+    let (rect, response) = ui.allocate_exact_size(vec2(15.0, 15.0), Sense::hover());
+    let hovered = response.hovered();
+    let stroke_color = if hovered { PRIMARY_LIGHT } else { TEXT_MUTED };
+    let text_color = if hovered { TEXT_LIGHT } else { TEXT_MUTED };
+    let p = ui.painter();
+    p.circle_stroke(rect.center(), 6.5, Stroke::new(1.1, stroke_color));
+    p.text(rect.center(), Align2::CENTER_CENTER, "!", FontId::proportional(10.5), text_color);
+    response.on_hover_text(tip);
+}
+
 fn title_text(ui: &egui::Ui, text: &str, size: f32) -> RichText {
     let family = egui::FontFamily::Name(TITLE_FONT.into());
     let loaded = ui.ctx().fonts(|f| f.definitions().families.contains_key(&family));

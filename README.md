@@ -2,7 +2,7 @@
 
 > **Bản custom bởi / Customized by:** [toctizTTT](https://github.com/toctizTTT)
 > **Nguồn gốc / Upstream:** Dựa trên [25Dark25/ObsLite](https://github.com/25Dark25/ObsLite) (MIT License) — mọi bản quyền gốc thuộc về tác giả upstream.
-> **Tải bản build Windows x64 / Download:** [Releases (`v0.9.13-custom`)](https://github.com/toctizTTT/ObsLite-toctizCS/releases/latest) · Không cần Visual C++ runtime (`+crt-static`).
+> **Tải bản build Win10 / Win11 x64 / Download:** [Releases (`v0.9.15-custom`)](https://github.com/toctizTTT/ObsLite-toctizCS/releases/latest) · Không cần Visual C++ runtime (`+crt-static`).
 
 <details open>
 <summary><b>🇻🇳 Tiếng Việt — Các tính năng được thêm mới</b></summary>
@@ -29,6 +29,11 @@
    - **Video & Encoder:** chọn encoder (`Auto` / `Intel QuickSync` / `NVIDIA NVENC` / `AMD AMF` / `Software`), Video Bitrate (Kbps, `0 = Auto`), Rate Control (`VBR` / `CBR` / `CQP`), Keyframe Interval (1–10s), Preset (`Low Latency` / `Balanced` / `Quality`), Target FPS (15–240), Output Resolution (`Native` / `1440p` / `1080p` / `720p`).
    - **Audio:** Audio Bitrate (`128` / `160` / `192` / `256` / `320 kbps`; *MS AAC trên Windows thường hỗ trợ tối đa 192 kbps và sẽ tự fallback nếu bị từ chối*).
    - **System & Performance:** Process Priority (`Normal` / `Above Normal` / `High`), công tắc **Auto-disable Preview when minimized / in tray** (mặc định bật), công tắc ghi log chẩn đoán `encoder.log`.
+
+5. **Tiếng Việt & Chú thích `( ! )` (Win10 / Win11)**
+   - Thêm ngôn ngữ **Tiếng Việt** (`vi.rs`) giữ nguyên thuật ngữ kỹ thuật/OBS.
+   - Bổ sung biểu tượng hình tròn dấu **`!`** cạnh các thiết lập để giải thích trực tiếp chức năng khi rê chuột.
+   - Tối ưu bỏ trùng lặp FPS/Resolution giữa tab `Video` và `Advanced`, đồng thời dùng `TextOutW` cho cả `flash` và `replay_toast` để tương thích ổn định Win10/Win11.
 
 </details>
 
@@ -57,6 +62,11 @@
    - **Video & Encoder:** encoder preference (`Auto` / `Intel QuickSync` / `NVIDIA NVENC` / `AMD AMF` / `Software`), Video Bitrate (Kbps, `0 = Auto`), Rate Control (`VBR` / `CBR` / `CQP`), Keyframe Interval (1–10s), Preset (`Low Latency` / `Balanced` / `Quality`), Target FPS (15–240), Output Resolution (`Native` / `1440p` / `1080p` / `720p`).
    - **Audio:** Audio Bitrate (`128` / `160` / `192` / `256` / `320 kbps`; *Windows built-in AAC typically caps at 192 kbps and safely falls back if higher values are rejected*).
    - **System & Performance:** Process Priority (`Normal` / `Above Normal` / `High`), **Auto-disable Preview when minimized / in tray** (on by default), and optional encoder diagnostics logging (`encoder.log`).
+
+5. **Vietnamese UI & `( ! )` Feature Tooltips (Win10 / Win11)**
+   - Added **Tiếng Việt** (`vi.rs`) localization while preserving technical/OBS terms in English.
+   - Added circular **`!`** info badges beside settings to explain each feature on hover.
+   - Consolidated duplicate FPS/Resolution controls into the `Video` tab and unified GDI text rendering (`TextOutW`) across `flash` and `replay_toast` for Win10/Win11 stability.
 
 </details>
 

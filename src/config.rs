@@ -769,8 +769,6 @@ impl Config {
         self.rate_control = d.rate_control;
         self.keyframe_interval_secs = d.keyframe_interval_secs;
         self.encoder_preset = d.encoder_preset;
-        self.fps = d.fps;
-        self.resolution = d.resolution;
         self.audio_bitrate_kbps = d.audio_bitrate_kbps;
         self.process_priority = d.process_priority;
         self.auto_disable_preview_in_tray = d.auto_disable_preview_in_tray;
@@ -1383,6 +1381,40 @@ mod tests {
         let c = Config::parse(json).expect("every setting was lost");
         assert_eq!((c.fps, c.resolution, c.cursor), (30, Resolution::Native, true));
         assert_eq!(c.unfinished, cut("cut.mp4"), "the recording to repair");
+    }
+
+    #[test]
+    fn sanitize_replay_prefix_removes_invalid_chars_and_falls_back() {
+        assert_eq!(sanitize_replay_prefix("Clip_"), "Clip_");
+        assert_eq!(sanitize_replay_prefix(r#"a\b/c:d*e?f"g<h>i|j"#), "abcdefghij");
+        assert_eq!(sanitize_replay_prefix("   /:*?   "), "Replay_");
+    }
+
+    #[test]
+    fn reset_advanced_restores_encoder_and_system_defaults_without_touching_video_tab() {
+        let mut c = Config::default();
+        c.fps = 120;
+        c.resolution = Resolution::P720;
+        c.encoder_preference = EncoderPreference::Nvenc;
+        c.video_bitrate_kbps = 18_000;
+        c.rate_control = RateControl::Cbr;
+        c.keyframe_interval_secs = 5;
+        c.encoder_preset = EncoderPreset::Quality;
+        c.audio_bitrate_kbps = 320;
+        c.process_priority = ProcessPriority::High;
+        c.auto_disable_preview_in_tray = false;
+        c.encoder_log = true;
+        c.reset_advanced();
+        assert_eq!((c.fps, c.resolution), (120, Resolution::P720));
+        assert_eq!(c.encoder_preference, EncoderPreference::Auto);
+        assert_eq!(c.video_bitrate_kbps, 0);
+        assert_eq!(c.rate_control, RateControl::Vbr);
+        assert_eq!(c.keyframe_interval_secs, 2);
+        assert_eq!(c.encoder_preset, EncoderPreset::LowLatency);
+        assert_eq!(c.audio_bitrate_kbps, 192);
+        assert_eq!(c.process_priority, ProcessPriority::Normal);
+        assert!(c.auto_disable_preview_in_tray);
+        assert!(!c.encoder_log);
     }
 
     #[test]

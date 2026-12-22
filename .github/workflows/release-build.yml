@@ -21,6 +21,10 @@ on:
         description: Build only Windows executable (skip Linux Flatpak, SBOM, MSI and signing to save Actions minutes)
         type: boolean
         default: true
+      run_tests:
+        description: Run cargo test --locked on Windows before building
+        type: boolean
+        default: true
       sign:
         description: Sign the Windows files through SignPath
         type: boolean
@@ -50,6 +54,9 @@ jobs:
           rustup toolchain install stable --profile minimal
           rustup default stable
           rustc -Vv
+      - name: Test
+        if: inputs.run_tests
+        run: cargo test --locked
       - name: Build
         run: cargo build --locked --release
       - name: No Visual C++ runtime needed
