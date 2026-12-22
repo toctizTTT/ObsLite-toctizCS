@@ -1,6 +1,7 @@
 //! Discord-inspired Clips gallery and lossless MP4 trimmer for Replay Buffer & saved clips.
 
 use std::collections::{HashMap, HashSet};
+use std::f32::consts::TAU;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -8,8 +9,8 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use eframe::egui::{
-    self, Align, Button, Color32, ColorImage, ComboBox, CornerRadius, FontId, Layout, Margin, Rect, RichText,
-    Sense, Stroke, TextureHandle, TextureOptions, pos2, vec2,
+    self, Align, Button, Color32, ColorImage, ComboBox, CornerRadius, FontId, Layout, Margin, Painter, Pos2, Rect,
+    RichText, Sense, Stroke, TextureHandle, TextureOptions, pos2, vec2,
 };
 
 use crate::i18n::tr;
@@ -124,6 +125,14 @@ enum WorkerRes {
     },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DragTarget {
+    None,
+    Start,
+    End,
+    Playhead,
+}
+
 struct ClipEditor {
     path: PathBuf,
     title: String,
@@ -133,6 +142,7 @@ struct ClipEditor {
     playhead_ms: u64,
     playing: bool,
     last_step: Instant,
+    dragging: DragTarget,
     seq: u64,
     requested_seq: u64,
     requested_at: Option<(u64, Instant)>,
@@ -323,15 +333,10 @@ impl ClipsState {
                             ed.trimming = false;
                         }
                         match result {
-                            Ok(info) => {
+                            Ok(_info) => {
                                 self.thumbs.remove(&dst);
                                 self.meta_cache.retain(|(p, _), _| p != &dst);
-                                if replace {
-                                    self.editor = None;
-                                } else {
-                                    self.editor = None;
-                                }
-                                let _ = info;
+                                self.editor = None;
                                 need_rescan = true;
                                 *action = ClipsAction::ClipSaved { path: dst, replaced: replace };
                             }
@@ -376,21 +381,33 @@ impl ClipsState {
         let fav_set: HashSet<&PathBuf> = favorites.iter().collect();
         let fav_count = self.entries.iter().filter(|e| fav_set.contains(&e.path)).count();
 
+        let total = ui.available_size();
+        let sidebar_w = 228.0_f32.min((total.x * 0.30).max(180.0));
+        let content_w = (total.x - sidebar_w).max(240.0);
+        let col_h = total.y.max(180.0);
+
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
-            // Left Discord-like Clips Sidebar
-            let avail_h = ui.available_height();
-            egui::Frame::new().fill(SIDEBAR_BG).inner_margin(Margin::same(12)).show(ui, |ui| {
-                ui.set_min_size(vec2(215.0, (avail_h - 24.0).max(120.0)));
-                ui.set_max_width(215.0);
-                self.sidebar_ui(ui, save_hotkey, today_count, self.entries.len(), fav_count, folder, replay_stats, replay_active, &mut action);
+            // Left Discord-like Clips Sidebar (explicit top-down layout!)
+            ui.allocate_ui_with_layout(vec2(sidebar_w, col_h), Layout::top_down(Align::Min), |ui| {
+                egui::Frame::new().fill(SIDEBAR_BG).inner_margin(Margin::same(12)).show(ui, |ui| {
+                    ui.set_width((sidebar_w - 24.0).max(150.0));
+                    ui.set_min_height((col_h - 24.0).max(140.0));
+                    ui.vertical(|ui| {
+                        self.sidebar_ui(ui, save_hotkey, today_count, self.entries.len(), fav_count, folder, replay_stats, replay_active, &mut action);
+                    });
+                });
             });
 
-            // Right Gallery Pane
-            let avail = ui.available_size();
-            egui::Frame::new().fill(CONTENT_BG).inner_margin(Margin::same(18)).show(ui, |ui| {
-                ui.set_min_size(vec2((avail.x - 36.0).max(200.0), (avail.y - 36.0).max(120.0)));
-                self.gallery_ui(ui, ctx, folder, favorites, session_saved, today_start, now_secs, &mut action);
+            // Right Gallery Pane (explicit top-down layout!)
+            ui.allocate_ui_with_layout(vec2(content_w, col_h), Layout::top_down(Align::Min), |ui| {
+                egui::Frame::new().fill(CONTENT_BG).inner_margin(Margin::same(16)).show(ui, |ui| {
+                    ui.set_width((content_w - 32.0).max(200.0));
+                    ui.set_min_height((col_h - 32.0).max(140.0));
+                    ui.vertical(|ui| {
+                        self.gallery_ui(ui, ctx, folder, favorites, session_saved, today_start, now_secs, &mut action);
+                    });
+                });
             });
         });
 
@@ -427,48 +444,61 @@ impl ClipsState {
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui
-                    .add(Button::new(RichText::new("↻").size(13.0)).fill(Color32::TRANSPARENT))
-                    .on_hover_text(tr!("Actualizar lista de clips", "Refresh clips list"))
-                    .clicked()
-                {
+                let (r, resp) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
+                if resp.hovered() {
+                    ui.painter().rect_filled(r, CornerRadius::same(5), PILL_ACTIVE);
+                }
+                paint_refresh_icon(ui.painter(), r.center(), 6.5, if resp.hovered() { TEXT_MAIN } else { TEXT_SUB });
+                if resp.on_hover_text(tr!("Actualizar lista de clips", "Refresh clips list")).clicked() {
                     self.dirty = true;
                 }
             });
         });
         ui.add_space(12.0);
 
-        let nav_row = |ui: &mut egui::Ui, active: bool, label: &str, badge: Option<(usize, Color32)>| -> bool {
-            let fill = if active { PILL_ACTIVE } else { Color32::TRANSPARENT };
-            let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
-            let bg = if resp.hovered() && !active { Color32::from_rgb(0x22, 0x25, 0x2E) } else { fill };
+        let nav_w = ui.available_width();
+        let nav_row = |ui: &mut egui::Ui, active: bool, kind: u8, label: &str, badge: Option<(usize, Color32)>| -> bool {
+            let (rect, resp) = ui.allocate_exact_size(vec2(nav_w, 34.0), Sense::click());
+            let bg = if active {
+                PILL_ACTIVE
+            } else if resp.hovered() {
+                Color32::from_rgb(0x22, 0x25, 0x2E)
+            } else {
+                Color32::TRANSPARENT
+            };
             ui.painter().rect_filled(rect, CornerRadius::same(6), bg);
-            let text_col = if active { TEXT_MAIN } else { TEXT_SUB };
-            ui.painter().text(pos2(rect.left() + 12.0, rect.center().y), egui::Align2::LEFT_CENTER, label, FontId::proportional(13.5), text_col);
+            let fg = if active { TEXT_MAIN } else { TEXT_SUB };
+            let icon_center = pos2(rect.left() + 18.0, rect.center().y);
+            match kind {
+                0 => paint_clock_icon(ui.painter(), icon_center, 6.0, fg),
+                1 => paint_film_icon(ui.painter(), icon_center, 6.5, fg),
+                _ => paint_star(ui.painter(), icon_center, 6.5, active, fg),
+            }
+            ui.painter().text(pos2(rect.left() + 34.0, rect.center().y), egui::Align2::LEFT_CENTER, label, FontId::proportional(13.5), fg);
             if let Some((count, pill_col)) = badge
                 && count > 0
             {
                 let text = count.to_string();
                 let center = pos2(rect.right() - 18.0, rect.center().y);
-                ui.painter().circle_filled(center, 9.0, pill_col);
+                ui.painter().circle_filled(center, 9.5, pill_col);
                 ui.painter().text(center, egui::Align2::CENTER_CENTER, &text, FontId::proportional(10.5), Color32::WHITE);
             }
             resp.clicked()
         };
 
-        if nav_row(ui, self.sidebar == SidebarFilter::Today, tr!("Hoy", "Today"), Some((today_count, BTN_DARK))) {
+        if nav_row(ui, self.sidebar == SidebarFilter::Today, 0, tr!("Hoy", "Today"), Some((today_count, BTN_DARK))) {
             self.sidebar = SidebarFilter::Today;
         }
         ui.add_space(2.0);
-        if nav_row(ui, self.sidebar == SidebarFilter::All, tr!("Todos los clips", "All Clips"), Some((all_count, DISCORD_RED))) {
+        if nav_row(ui, self.sidebar == SidebarFilter::All, 1, tr!("Todos los clips", "All Clips"), Some((all_count, DISCORD_RED))) {
             self.sidebar = SidebarFilter::All;
         }
         ui.add_space(2.0);
-        if nav_row(ui, self.sidebar == SidebarFilter::Favorites, tr!("Favoritos", "Favorites"), Some((fav_count, BTN_DARK))) {
+        if nav_row(ui, self.sidebar == SidebarFilter::Favorites, 2, tr!("Favoritos", "Favorites"), Some((fav_count, BTN_DARK))) {
             self.sidebar = SidebarFilter::Favorites;
         }
 
-        ui.add_space(18.0);
+        ui.add_space(20.0);
         ui.label(RichText::new("REPLAY BUFFER").size(11.0).strong().color(TEXT_SUB));
         ui.add_space(6.0);
 
@@ -478,6 +508,7 @@ impl ClipsState {
             .corner_radius(8)
             .inner_margin(Margin::same(10))
             .show(ui, |ui| {
+                ui.set_width((nav_w - 20.0).max(120.0));
                 ui.horizontal(|ui| {
                     let (dot_r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
                     let dot_col = if replay_active { GREEN_DOT } else { TEXT_SUB };
@@ -497,10 +528,10 @@ impl ClipsState {
                     ui.label(RichText::new(ram_line).small().color(TEXT_SUB));
                 }
                 let folder_name = folder.file_name().and_then(|n| n.to_str()).unwrap_or("Clips");
-                ui.label(RichText::new(folder_name).small().color(TEXT_SUB));
-                ui.add_space(6.0);
+                ui.add(egui::Label::new(RichText::new(folder_name).small().color(TEXT_SUB)).truncate());
+                ui.add_space(8.0);
                 if ui
-                    .add_sized([ui.available_width(), 24.0], Button::new(tr!("Ajustes de Replay", "Replay Settings")).fill(BTN_DARK))
+                    .add_sized([ui.available_width(), 26.0], Button::new(tr!("Ajustes de Replay", "Replay Settings")).fill(BTN_DARK))
                     .clicked()
                 {
                     *action = ClipsAction::OpenReplaySettings;
@@ -540,8 +571,9 @@ impl ClipsState {
         ui.add_space(8.0);
 
         // Search + Date + Sort toolbar matching Discord Clips
+        let toolbar_w = ui.available_width();
         ui.horizontal(|ui| {
-            let search_w = (ui.available_width() - 270.0).clamp(130.0, 340.0);
+            let search_w = (toolbar_w - 268.0).clamp(120.0, 420.0);
             ui.add(
                 egui::TextEdit::singleline(&mut self.search)
                     .desired_width(search_w)
@@ -640,12 +672,12 @@ impl ClipsState {
         action: &mut ClipsAction,
     ) {
         let spacing = 12.0;
-        let avail_w = ui.available_width().max(240.0);
-        let cols = ((avail_w + spacing) / 285.0).floor().clamp(1.0, 4.0) as usize;
+        let avail_w = (ui.available_width() - 6.0).max(240.0);
+        let cols = ((avail_w + spacing) / 270.0).floor().clamp(1.0, 4.0) as usize;
         let card_w = ((avail_w - spacing * (cols.saturating_sub(1) as f32)) / cols as f32).floor();
 
         for row in items.chunks(cols) {
-            ui.horizontal(|ui| {
+            ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = spacing;
                 for entry in row {
                     self.clip_card(ui, card_w, entry, favorites, action);
@@ -663,7 +695,6 @@ impl ClipsState {
         favorites: &mut Vec<PathBuf>,
         action: &mut ClipsAction,
     ) {
-        // Queue background thumbnail & MP4 probe once when visible.
         if !self.thumbs.contains_key(&entry.path) {
             self.thumbs.insert(entry.path.clone(), ThumbSlot::Pending);
             if let Some(tx) = &self.worker_tx {
@@ -677,102 +708,134 @@ impl ClipsState {
         let thumb_w = card_w - 2.0;
         let thumb_h = (thumb_w * 9.0 / 16.0).round();
         let is_fav = favorites.contains(&entry.path);
+        let mut open_edit = false;
 
-        egui::Frame::new()
-            .fill(CARD_BG)
-            .stroke(Stroke::new(1.0, CARD_BORDER))
-            .corner_radius(10)
-            .inner_margin(Margin::same(0))
-            .show(ui, |ui| {
-                ui.set_width(card_w);
-                let (thumb_rect, _) = ui.allocate_exact_size(vec2(thumb_w, thumb_h), Sense::hover());
-                let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-                match self.thumbs.get(&entry.path) {
-                    Some(ThumbSlot::Ready(tex)) => {
-                        ui.painter().image(tex.id(), thumb_rect, uv, Color32::WHITE);
-                    }
-                    _ => {
-                        ui.painter().rect_filled(thumb_rect, CornerRadius { nw: 10, ne: 10, sw: 0, se: 0 }, Color32::from_rgb(0x12, 0x14, 0x19));
-                        ui.painter().text(thumb_rect.center(), egui::Align2::CENTER_CENTER, "MP4", FontId::proportional(14.0), TEXT_SUB);
-                    }
-                }
-
-                // NEW badge top-left
-                if entry.is_new {
-                    let badge_rect = Rect::from_min_size(pos2(thumb_rect.left() + 8.0, thumb_rect.top() + 8.0), vec2(38.0, 18.0));
-                    ui.painter().rect_filled(badge_rect, CornerRadius::same(9), DISCORD_RED);
-                    ui.painter().text(badge_rect.center(), egui::Align2::CENTER_CENTER, "NEW", FontId::proportional(10.0), Color32::WHITE);
-                }
-
-                // Duration pill bottom-right
-                if let Some(info) = entry.info
-                    && info.duration_ms > 0
-                {
-                    let dur_text = format_duration_short(info.duration_ms);
-                    let pill_rect = Rect::from_min_size(pos2(thumb_rect.right() - 50.0, thumb_rect.bottom() - 24.0), vec2(42.0, 18.0));
-                    ui.painter().rect_filled(pill_rect, CornerRadius::same(5), Color32::from_rgba_unmultiplied(0x0D, 0x0E, 0x12, 210));
-                    ui.painter().text(pill_rect.center(), egui::Align2::CENTER_CENTER, &dur_text, FontId::proportional(10.5), Color32::WHITE);
-                }
-
-                // Top-right card overlay icons: Folder (...), Delete (Trash), Star (Favorite)
-                let icon_size = vec2(26.0, 24.0);
-                let pill_bg = Color32::from_rgba_unmultiplied(0x12, 0x14, 0x1A, 200);
-                let draw_overlay_btn = |x_off: f32, text: &str, color: Color32, tip: &str| -> bool {
-                    let r = Rect::from_min_size(pos2(thumb_rect.right() - x_off, thumb_rect.top() + 8.0), icon_size);
-                    let resp = ui.interact(r, ui.scope_id().with((&entry.path, text)), Sense::click());
-                    let bg = if resp.hovered() { Color32::from_rgb(0x2B, 0x2E, 0x3A) } else { pill_bg };
-                    ui.painter().rect_filled(r, CornerRadius::same(6), bg);
-                    ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, text, FontId::proportional(12.5), color);
-                    resp.on_hover_text(tip).clicked()
-                };
-
-                if draw_overlay_btn(34.0, if is_fav { "★" } else { "☆" }, if is_fav { GOLD } else { TEXT_MAIN }, tr!("Favorito", "Toggle Favorite")) {
-                    if let Some(pos) = favorites.iter().position(|p| p == &entry.path) {
-                        favorites.remove(pos);
-                    } else {
-                        favorites.push(entry.path.clone());
-                    }
-                    *action = ClipsAction::FavoritesChanged;
-                }
-                if draw_overlay_btn(64.0, "🗑", Color32::from_rgb(0xEE, 0x7E, 0x86), tr!("Eliminar clip", "Delete Clip")) {
-                    self.confirm_delete = Some(entry.path.clone());
-                }
-                if draw_overlay_btn(94.0, "…", TEXT_MAIN, tr!("Mostrar en carpeta", "Show in Folder")) {
-                    crate::platform::sys::show_in_folder(&entry.path);
-                }
-
-                // Bottom metadata + buttons
-                egui::Frame::new().inner_margin(Margin::same(10)).show(ui, |ui| {
-                    ui.add(egui::Label::new(RichText::new(&entry.stem).strong().color(TEXT_MAIN)).truncate());
-                    ui.horizontal(|ui| {
-                        let mb = entry.size_bytes as f64 / (1024.0 * 1024.0);
-                        let meta_line = match entry.info {
-                            Some(info) if info.height > 0 => format!("{}p • {mb:.1} MB", info.height),
-                            _ => format!("{mb:.1} MB"),
-                        };
-                        ui.label(RichText::new(meta_line).small().color(TEXT_SUB));
-                    });
-                    ui.add_space(6.0);
-                    let btn_w = ((ui.available_width() - 8.0) * 0.5).max(60.0);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        if ui
-                            .add_sized([btn_w, 28.0], Button::new(RichText::new(tr!("✎ Editar", "✎ Edit")).color(TEXT_MAIN)).fill(BTN_DARK))
-                            .on_hover_text(tr!("Recortar duración del clip sin pérdida", "Losslessly trim clip start/end"))
-                            .clicked()
-                        {
-                            self.open_editor(entry);
+        ui.allocate_ui_with_layout(vec2(card_w, thumb_h + 92.0), Layout::top_down(Align::Min), |ui| {
+            egui::Frame::new()
+                .fill(CARD_BG)
+                .stroke(Stroke::new(1.0, CARD_BORDER))
+                .corner_radius(10)
+                .inner_margin(Margin::same(0))
+                .show(ui, |ui| {
+                    ui.set_width(card_w - 2.0);
+                    ui.vertical(|ui| {
+                        let (thumb_rect, thumb_resp) = ui.allocate_exact_size(vec2(thumb_w, thumb_h), Sense::click());
+                        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+                        match self.thumbs.get(&entry.path) {
+                            Some(ThumbSlot::Ready(tex)) => {
+                                ui.painter().image(tex.id(), thumb_rect, uv, Color32::WHITE);
+                            }
+                            _ => {
+                                ui.painter().rect_filled(
+                                    thumb_rect,
+                                    CornerRadius { nw: 10, ne: 10, sw: 0, se: 0 },
+                                    Color32::from_rgb(0x12, 0x14, 0x19),
+                                );
+                                ui.painter().text(thumb_rect.center(), egui::Align2::CENTER_CENTER, "MP4", FontId::proportional(14.0), TEXT_SUB);
+                            }
                         }
-                        if ui
-                            .add_sized([btn_w, 28.0], Button::new(RichText::new(tr!("▶ Abrir", "▶ Open")).color(Color32::WHITE)).fill(DISCORD_BLUE))
-                            .on_hover_text(tr!("Reproducir este clip", "Play clip in default player"))
-                            .clicked()
-                        {
-                            crate::platform::sys::open_file(&entry.path);
+
+                        // NEW badge top-left
+                        if entry.is_new {
+                            let badge_rect = Rect::from_min_size(pos2(thumb_rect.left() + 8.0, thumb_rect.top() + 8.0), vec2(38.0, 18.0));
+                            ui.painter().rect_filled(badge_rect, CornerRadius::same(9), DISCORD_RED);
+                            ui.painter().text(badge_rect.center(), egui::Align2::CENTER_CENTER, "NEW", FontId::proportional(10.0), Color32::WHITE);
                         }
+
+                        // Duration pill bottom-right
+                        if let Some(info) = entry.info
+                            && info.duration_ms > 0
+                        {
+                            let dur_text = format_duration_short(info.duration_ms);
+                            let pill_rect = Rect::from_min_size(pos2(thumb_rect.right() - 48.0, thumb_rect.bottom() - 24.0), vec2(40.0, 18.0));
+                            ui.painter().rect_filled(pill_rect, CornerRadius::same(5), Color32::from_rgba_unmultiplied(0x0D, 0x0E, 0x12, 210));
+                            ui.painter().text(pill_rect.center(), egui::Align2::CENTER_CENTER, &dur_text, FontId::proportional(10.5), Color32::WHITE);
+                        }
+
+                        // Top-right card overlay vector icon buttons: Show in Folder (...), Delete (Trash), Favorite (Star)
+                        let icon_size = vec2(26.0, 24.0);
+                        let pill_bg = Color32::from_rgba_unmultiplied(0x12, 0x14, 0x1A, 210);
+                        let mut any_overlay_hit = false;
+
+                        let r_star = Rect::from_min_size(pos2(thumb_rect.right() - 34.0, thumb_rect.top() + 8.0), icon_size);
+                        let star_resp = ui.interact(r_star, ui.scope_id().with((&entry.path, "fav")), Sense::click());
+                        ui.painter().rect_filled(r_star, CornerRadius::same(6), if star_resp.hovered() { Color32::from_rgb(0x2B, 0x2E, 0x3A) } else { pill_bg });
+                        paint_star(ui.painter(), r_star.center(), 6.5, is_fav, if is_fav { GOLD } else { TEXT_MAIN });
+                        if star_resp.hovered() {
+                            any_overlay_hit = true;
+                        }
+                        if star_resp.on_hover_text(tr!("Favorito", "Toggle Favorite")).clicked() {
+                            if let Some(pos) = favorites.iter().position(|p| p == &entry.path) {
+                                favorites.remove(pos);
+                            } else {
+                                favorites.push(entry.path.clone());
+                            }
+                            *action = ClipsAction::FavoritesChanged;
+                        }
+
+                        let r_del = Rect::from_min_size(pos2(thumb_rect.right() - 64.0, thumb_rect.top() + 8.0), icon_size);
+                        let del_resp = ui.interact(r_del, ui.scope_id().with((&entry.path, "del")), Sense::click());
+                        ui.painter().rect_filled(r_del, CornerRadius::same(6), if del_resp.hovered() { Color32::from_rgb(0x2B, 0x2E, 0x3A) } else { pill_bg });
+                        paint_trash(ui.painter(), r_del.center(), 6.0, Color32::from_rgb(0xEE, 0x7E, 0x86));
+                        if del_resp.hovered() {
+                            any_overlay_hit = true;
+                        }
+                        if del_resp.on_hover_text(tr!("Eliminar clip", "Delete Clip")).clicked() {
+                            self.confirm_delete = Some(entry.path.clone());
+                        }
+
+                        let r_folder = Rect::from_min_size(pos2(thumb_rect.right() - 94.0, thumb_rect.top() + 8.0), icon_size);
+                        let folder_resp = ui.interact(r_folder, ui.scope_id().with((&entry.path, "fld")), Sense::click());
+                        ui.painter().rect_filled(r_folder, CornerRadius::same(6), if folder_resp.hovered() { Color32::from_rgb(0x2B, 0x2E, 0x3A) } else { pill_bg });
+                        paint_dots(ui.painter(), r_folder.center(), TEXT_MAIN);
+                        if folder_resp.hovered() {
+                            any_overlay_hit = true;
+                        }
+                        if folder_resp.on_hover_text(tr!("Mostrar en carpeta", "Show in Folder")).clicked() {
+                            crate::platform::sys::show_in_folder(&entry.path);
+                        }
+
+                        if thumb_resp.clicked() && !any_overlay_hit {
+                            open_edit = true;
+                        }
+
+                        // Bottom card body: Title + meta + [Edit] [Open]
+                        egui::Frame::new().inner_margin(Margin::same(10)).show(ui, |ui| {
+                            ui.set_width((card_w - 22.0).max(120.0));
+                            ui.vertical(|ui| {
+                                ui.add(egui::Label::new(RichText::new(&entry.stem).strong().color(TEXT_MAIN)).truncate());
+                                let mb = entry.size_bytes as f64 / (1024.0 * 1024.0);
+                                let meta_line = match entry.info {
+                                    Some(info) if info.height > 0 => format!("{}p • {mb:.1} MB", info.height),
+                                    _ => format!("{mb:.1} MB"),
+                                };
+                                ui.label(RichText::new(meta_line).small().color(TEXT_SUB));
+                                ui.add_space(6.0);
+                                let btn_w = ((ui.available_width() - 8.0) * 0.5).max(56.0);
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                    if icon_action_button(ui, btn_w, 28.0, BTN_DARK, TEXT_MAIN, tr!("✎ Editar", "✎ Edit"), ActionIcon::Pencil)
+                                        .on_hover_text(tr!("Recortar duración del clip sin pérdida", "Losslessly trim clip start/end"))
+                                        .clicked()
+                                    {
+                                        open_edit = true;
+                                    }
+                                    if icon_action_button(ui, btn_w, 28.0, DISCORD_BLUE, Color32::WHITE, tr!("▶ Abrir", "▶ Open"), ActionIcon::Play)
+                                        .on_hover_text(tr!("Reproducir este clip", "Play clip in default player"))
+                                        .clicked()
+                                    {
+                                        crate::platform::sys::open_file(&entry.path);
+                                    }
+                                });
+                            });
+                        });
                     });
                 });
-            });
+        });
+
+        if open_edit {
+            self.open_editor(entry);
+        }
     }
 
     fn open_editor(&mut self, entry: &ClipEntry) {
@@ -787,6 +850,7 @@ impl ClipsState {
             playhead_ms: 0,
             playing: false,
             last_step: Instant::now(),
+            dragging: DragTarget::None,
             seq: 1,
             requested_seq: 0,
             requested_at: Some((0, Instant::now())),
@@ -804,7 +868,6 @@ impl ClipsState {
         let Some(mut ed) = self.editor.take() else { return };
         let mut keep_open = true;
 
-        // Lightweight playback scrubber (~6 fps frame decode while Play is toggled).
         if ed.playing && !ed.trimming {
             if ed.last_step.elapsed() >= Duration::from_millis(160) {
                 ed.last_step = Instant::now();
@@ -819,27 +882,32 @@ impl ClipsState {
             ctx.request_repaint_after(Duration::from_millis(80));
         }
 
+        // Fit preview height smoothly inside smaller laptop screens (e.g. 1280x720) without clipping bottom buttons!
+        let avail = ctx.content_rect();
+        let max_modal_h = (avail.height() - 48.0).max(340.0);
+        let preview_h: f32 = (max_modal_h - 175.0).clamp(180.0, 340.0);
+        let preview_w: f32 = (preview_h * 16.0 / 9.0).min((avail.width() - 80.0).max(360.0));
+
         let resp = egui::Modal::new(egui::Id::unique("clip_trim_editor"))
-            .frame(egui::Frame::new().fill(CARD_BG).stroke(Stroke::new(1.0, CARD_BORDER)).corner_radius(10).inner_margin(16))
+            .frame(egui::Frame::new().fill(CARD_BG).stroke(Stroke::new(1.0, CARD_BORDER)).corner_radius(10).inner_margin(14))
             .show(ctx, |ui| {
-                ui.set_width(660.0);
+                ui.set_width(preview_w);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("✂ {}", ed.title)).size(16.0).strong().color(TEXT_MAIN));
+                    let (icon_r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                    paint_scissors(ui.painter(), icon_r.center(), 6.5, TEXT_MAIN);
+                    ui.add(egui::Label::new(RichText::new(&ed.title).size(15.5).strong().color(TEXT_MAIN)).truncate());
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(RichText::new(format_duration_ms(ed.duration_ms)).small().color(TEXT_SUB));
                     });
                 });
-                ui.add_space(10.0);
+                ui.add_space(8.0);
 
                 // 16:9 Frame Preview
-                let preview_w: f32 = 628.0;
-                let preview_h = (preview_w * 9.0 / 16.0).round();
                 let (preview_rect, _) = ui.allocate_exact_size(vec2(preview_w, preview_h), Sense::hover());
                 ui.painter().rect_filled(preview_rect, CornerRadius::same(8), Color32::BLACK);
                 if let Some(tex) = &ed.preview_tex {
                     let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-                    let aspect = tex.aspect_ratio();
-                    let fit = fit_rect_in(preview_rect, aspect);
+                    let fit = fit_rect_in(preview_rect, tex.aspect_ratio());
                     ui.painter().image(tex.id(), fit, uv, Color32::WHITE);
                 } else if let Some(err) = &ed.preview_error {
                     ui.painter().text(preview_rect.center(), egui::Align2::CENTER_CENTER, err, FontId::proportional(13.0), DISCORD_RED);
@@ -847,10 +915,10 @@ impl ClipsState {
                     ui.painter().text(preview_rect.center(), egui::Align2::CENTER_CENTER, tr!("Cargando vista previa…", "Decoding frame…"), FontId::proportional(13.0), TEXT_SUB);
                 }
 
-                ui.add_space(10.0);
-                // Interactive Trim Timeline
-                let mut seek_to: Option<u64> = None;
-                let (track_rect, track_resp) = ui.allocate_exact_size(vec2(preview_w, 34.0), Sense::click_and_drag());
+                ui.add_space(8.0);
+                // Interactive Trim Timeline with stateful handle dragging
+                let mut seek_to: Option<(u64, bool)> = None;
+                let (track_rect, track_resp) = ui.allocate_exact_size(vec2(preview_w, 32.0), Sense::click_and_drag());
                 let dur = (ed.duration_ms.max(1)) as f32;
                 let start_x = track_rect.left() + (ed.start_ms as f32 / dur) * track_rect.width();
                 let end_x = track_rect.left() + (ed.end_ms as f32 / dur) * track_rect.width();
@@ -861,32 +929,55 @@ impl ClipsState {
                 let sel_rect = Rect::from_min_max(pos2(start_x, track_rect.top() + 3.0), pos2(end_x.max(start_x + 4.0), track_rect.bottom() - 3.0));
                 p.rect_filled(sel_rect, CornerRadius::same(4), Color32::from_rgba_unmultiplied(0x58, 0x65, 0xF2, 85));
                 p.rect_stroke(sel_rect, CornerRadius::same(4), Stroke::new(1.5, DISCORD_BLUE), egui::StrokeKind::Inside);
-                // Trim handles
-                p.rect_filled(Rect::from_min_max(pos2(start_x - 3.0, track_rect.top()), pos2(start_x + 3.0, track_rect.bottom())), CornerRadius::same(2), DISCORD_BLUE);
-                p.rect_filled(Rect::from_min_max(pos2(end_x - 3.0, track_rect.top()), pos2(end_x + 3.0, track_rect.bottom())), CornerRadius::same(2), DISCORD_BLUE);
-                // Playhead line
+                p.rect_filled(Rect::from_min_max(pos2(start_x - 3.5, track_rect.top()), pos2(start_x + 3.5, track_rect.bottom())), CornerRadius::same(2), DISCORD_BLUE);
+                p.rect_filled(Rect::from_min_max(pos2(end_x - 3.5, track_rect.top()), pos2(end_x + 3.5, track_rect.bottom())), CornerRadius::same(2), DISCORD_BLUE);
                 p.vline(play_x, track_rect.y_range(), Stroke::new(2.0, Color32::WHITE));
 
+                if (track_resp.drag_started() || track_resp.clicked())
+                    && let Some(pointer) = track_resp.interact_pointer_pos()
+                {
+                    ed.dragging = if (pointer.x - start_x).abs() <= 14.0 {
+                        DragTarget::Start
+                    } else if (pointer.x - end_x).abs() <= 14.0 {
+                        DragTarget::End
+                    } else {
+                        DragTarget::Playhead
+                    };
+                }
                 if (track_resp.dragged() || track_resp.clicked())
                     && let Some(pointer) = track_resp.interact_pointer_pos()
                 {
                     let ratio = ((pointer.x - track_rect.left()) / track_rect.width()).clamp(0.0, 1.0);
                     let ms = (ratio * dur).round() as u64;
-                    if (pointer.x - start_x).abs() < 12.0 {
-                        ed.start_ms = ms.min(ed.end_ms.saturating_sub(300));
-                        seek_to = Some(ed.start_ms);
-                    } else if (pointer.x - end_x).abs() < 12.0 {
-                        ed.end_ms = ms.max(ed.start_ms + 300).min(ed.duration_ms);
-                        seek_to = Some(ed.end_ms.saturating_sub(50));
-                    } else {
-                        seek_to = Some(ms.clamp(0, ed.duration_ms));
+                    match ed.dragging {
+                        DragTarget::Start => {
+                            ed.start_ms = ms.min(ed.end_ms.saturating_sub(300));
+                            seek_to = Some((ed.start_ms, false));
+                        }
+                        DragTarget::End => {
+                            ed.end_ms = ms.max(ed.start_ms + 300).min(ed.duration_ms);
+                            seek_to = Some((ed.end_ms.saturating_sub(50), false));
+                        }
+                        DragTarget::Playhead | DragTarget::None => {
+                            seek_to = Some((ms.clamp(0, ed.duration_ms), false));
+                        }
                     }
+                }
+                if track_resp.drag_stopped() {
+                    ed.dragging = DragTarget::None;
+                    seek_to = Some((ed.playhead_ms, true));
                 }
 
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    let play_txt = if ed.playing { "⏸" } else { "▶" };
-                    if ui.add(Button::new(play_txt).fill(BTN_DARK).min_size(vec2(34.0, 26.0))).clicked() {
+                    let (pb_r, pb_resp) = ui.allocate_exact_size(vec2(34.0, 26.0), Sense::click());
+                    ui.painter().rect_filled(pb_r, CornerRadius::same(5), if pb_resp.hovered() { PILL_ACTIVE } else { BTN_DARK });
+                    if ed.playing {
+                        paint_pause_bars(ui.painter(), pb_r.center(), 5.5, Color32::WHITE);
+                    } else {
+                        paint_play_triangle(ui.painter(), pb_r.center(), 5.5, Color32::WHITE);
+                    }
+                    if pb_resp.clicked() {
                         ed.playing = !ed.playing;
                         ed.last_step = Instant::now();
                     }
@@ -894,13 +985,13 @@ impl ClipsState {
                     let mut start_s = ed.start_ms as f64 / 1000.0;
                     if ui.add(egui::DragValue::new(&mut start_s).range(0.0..=(ed.end_ms.saturating_sub(300) as f64 / 1000.0)).speed(0.1).suffix(" s")).changed() {
                         ed.start_ms = (start_s * 1000.0).round() as u64;
-                        seek_to = Some(ed.start_ms);
+                        seek_to = Some((ed.start_ms, true));
                     }
                     ui.label(tr!("Fin:", "End:"));
                     let mut end_s = ed.end_ms as f64 / 1000.0;
                     if ui.add(egui::DragValue::new(&mut end_s).range((ed.start_ms + 300) as f64 / 1000.0..=(ed.duration_ms as f64 / 1000.0)).speed(0.1).suffix(" s")).changed() {
                         ed.end_ms = (end_s * 1000.0).round() as u64;
-                        seek_to = Some(ed.end_ms.saturating_sub(50));
+                        seek_to = Some((ed.end_ms.saturating_sub(50), true));
                     }
                     let kept = ed.end_ms.saturating_sub(ed.start_ms);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -908,9 +999,9 @@ impl ClipsState {
                     });
                 });
 
-                if let Some(ms) = seek_to {
+                if let Some((ms, force)) = seek_to {
                     ed.playhead_ms = ms;
-                    let can_send = ed.requested_at.is_none_or(|(prev, at)| prev != ms && at.elapsed() > Duration::from_millis(65));
+                    let can_send = force || ed.requested_at.is_none_or(|(prev, at)| prev != ms && at.elapsed() > Duration::from_millis(65));
                     if can_send && let Some(tx) = &self.worker_tx {
                         ed.seq += 1;
                         ed.requested_at = Some((ms, Instant::now()));
@@ -918,7 +1009,7 @@ impl ClipsState {
                     }
                 }
 
-                ui.add_space(10.0);
+                ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     ui.add_enabled_ui(!ed.trimming && ed.end_ms > ed.start_ms, |ui| {
                         if ui
@@ -999,9 +1090,131 @@ impl ClipsState {
     }
 }
 
+#[derive(Clone, Copy)]
+enum ActionIcon {
+    Pencil,
+    Play,
+}
+
+fn icon_action_button(
+    ui: &mut egui::Ui,
+    w: f32,
+    h: f32,
+    fill: Color32,
+    fg: Color32,
+    raw_label: &str,
+    icon: ActionIcon,
+) -> egui::Response {
+    // Strip fallback symbol prefixes kept for translation keys while painting crisp vector icons.
+    let label = raw_label.trim_start_matches(['✎', '▶', ' ']);
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
+    let bg = if resp.hovered() {
+        Color32::from_rgb(fill.r().saturating_add(16), fill.g().saturating_add(16), fill.b().saturating_add(16))
+    } else {
+        fill
+    };
+    ui.painter().rect_filled(rect, CornerRadius::same(6), bg);
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(13.0), fg);
+    let total_w = 14.0 + 5.0 + galley.size().x;
+    let start_x = rect.center().x - total_w * 0.5;
+    let icon_c = pos2(start_x + 7.0, rect.center().y);
+    match icon {
+        ActionIcon::Pencil => paint_pencil(ui.painter(), icon_c, 5.5, fg),
+        ActionIcon::Play => paint_play_triangle(ui.painter(), icon_c, 5.0, fg),
+    }
+    ui.painter().galley(pos2(start_x + 19.0, rect.center().y - galley.size().y * 0.5), galley, fg);
+    resp
+}
+
+fn paint_star(p: &Painter, c: Pos2, r: f32, filled: bool, color: Color32) {
+    let mut pts = Vec::with_capacity(10);
+    for i in 0..10 {
+        let a = (i as f32) * (TAU / 10.0) - TAU * 0.25;
+        let rad = if i % 2 == 0 { r } else { r * 0.44 };
+        pts.push(pos2(c.x + a.cos() * rad, c.y + a.sin() * rad));
+    }
+    if filled {
+        p.add(egui::Shape::convex_polygon(pts.clone(), color, Stroke::NONE));
+    }
+    pts.push(pts[0]);
+    p.add(egui::Shape::line(pts, Stroke::new(1.3, color)));
+}
+
+fn paint_trash(p: &Painter, c: Pos2, r: f32, color: Color32) {
+    let stroke = Stroke::new(1.3, color);
+    p.line_segment([pos2(c.x - r, c.y - r * 0.55), pos2(c.x + r, c.y - r * 0.55)], stroke);
+    p.line_segment([pos2(c.x - r * 0.4, c.y - r * 0.85), pos2(c.x + r * 0.4, c.y - r * 0.85)], stroke);
+    let body = Rect::from_min_max(pos2(c.x - r * 0.72, c.y - r * 0.55), pos2(c.x + r * 0.72, c.y + r * 0.9));
+    p.rect_stroke(body, CornerRadius::same(1), stroke, egui::StrokeKind::Middle);
+    p.line_segment([pos2(c.x - r * 0.25, c.y - r * 0.15), pos2(c.x - r * 0.25, c.y + r * 0.55)], stroke);
+    p.line_segment([pos2(c.x + r * 0.25, c.y - r * 0.15), pos2(c.x + r * 0.25, c.y + r * 0.55)], stroke);
+}
+
+fn paint_dots(p: &Painter, c: Pos2, color: Color32) {
+    for dx in [-4.5, 0.0, 4.5] {
+        p.circle_filled(pos2(c.x + dx, c.y), 1.5, color);
+    }
+}
+
+fn paint_pencil(p: &Painter, c: Pos2, r: f32, color: Color32) {
+    let s = Stroke::new(1.5, color);
+    p.line_segment([pos2(c.x - r * 0.7, c.y + r * 0.7), pos2(c.x + r * 0.7, c.y - r * 0.7)], s);
+    p.line_segment([pos2(c.x - r * 0.8, c.y + r * 0.8), pos2(c.x - r * 0.35, c.y + r * 0.8)], s);
+}
+
+fn paint_play_triangle(p: &Painter, c: Pos2, r: f32, color: Color32) {
+    p.add(egui::Shape::convex_polygon(
+        vec![pos2(c.x - r * 0.5, c.y - r * 0.8), pos2(c.x + r * 0.85, c.y), pos2(c.x - r * 0.5, c.y + r * 0.8)],
+        color,
+        Stroke::NONE,
+    ));
+}
+
+fn paint_pause_bars(p: &Painter, c: Pos2, r: f32, color: Color32) {
+    let w = (r * 0.42).max(2.0);
+    p.rect_filled(Rect::from_center_size(pos2(c.x - r * 0.42, c.y), vec2(w, r * 1.5)), CornerRadius::ZERO, color);
+    p.rect_filled(Rect::from_center_size(pos2(c.x + r * 0.42, c.y), vec2(w, r * 1.5)), CornerRadius::ZERO, color);
+}
+
+fn paint_scissors(p: &Painter, c: Pos2, r: f32, color: Color32) {
+    let s = Stroke::new(1.3, color);
+    p.circle_stroke(pos2(c.x - r * 0.55, c.y + r * 0.45), r * 0.35, s);
+    p.circle_stroke(pos2(c.x - r * 0.55, c.y - r * 0.45), r * 0.35, s);
+    p.line_segment([pos2(c.x - r * 0.25, c.y + r * 0.25), pos2(c.x + r * 0.85, c.y - r * 0.55)], s);
+    p.line_segment([pos2(c.x - r * 0.25, c.y - r * 0.25), pos2(c.x + r * 0.85, c.y + r * 0.55)], s);
+}
+
+fn paint_clock_icon(p: &Painter, c: Pos2, r: f32, color: Color32) {
+    let s = Stroke::new(1.3, color);
+    p.circle_stroke(c, r, s);
+    p.line_segment([c, pos2(c.x, c.y - r * 0.55)], s);
+    p.line_segment([c, pos2(c.x + r * 0.45, c.y)], s);
+}
+
+fn paint_film_icon(p: &Painter, c: Pos2, r: f32, color: Color32) {
+    let rect = Rect::from_center_size(c, vec2(r * 2.0, r * 1.6));
+    let s = Stroke::new(1.3, color);
+    p.rect_stroke(rect, CornerRadius::same(2), s, egui::StrokeKind::Middle);
+    p.line_segment([pos2(rect.left(), rect.top() + r * 0.45), pos2(rect.right(), rect.top() + r * 0.45)], s);
+}
+
+fn paint_refresh_icon(p: &Painter, c: Pos2, r: f32, color: Color32) {
+    let s = Stroke::new(1.4, color);
+    let pts: Vec<Pos2> = (0..=14)
+        .map(|i| {
+            let a = -0.3 + (i as f32 / 14.0) * (TAU * 0.78);
+            pos2(c.x + a.cos() * r, c.y + a.sin() * r)
+        })
+        .collect();
+    if let Some(&tip) = pts.last() {
+        p.line_segment([tip, pos2(tip.x - 3.5, tip.y - 1.0)], s);
+        p.line_segment([tip, pos2(tip.x + 1.0, tip.y - 3.5)], s);
+    }
+    p.add(egui::Shape::line(pts, s));
+}
+
 fn worker_loop(rx: Receiver<WorkerReq>, tx: Sender<WorkerRes>, ctx: egui::Context) {
     while let Ok(first) = rx.recv() {
-        // Coalesce queued jobs: drain latest PreviewFrame requests so scrubbing never lags behind.
         let mut queue = vec![first];
         while let Ok(next) = rx.try_recv() {
             if let WorkerReq::PreviewFrame { path, .. } = &next {
@@ -1065,7 +1278,6 @@ fn now_unix_secs() -> u64 {
 }
 
 fn start_of_today_secs(now_secs: u64) -> u64 {
-    // Simple local-day approximation using 24h rolling window for cross-platform simplicity without libc/time deps.
     now_secs.saturating_sub(24 * 3600)
 }
 

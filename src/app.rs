@@ -2859,7 +2859,7 @@ impl App {
                 ui.label(title_text(ui, tr!("Ajustes", "Settings"), 17.0));
                 ui.add_space(8.0);
                 // Fixed body size: a modal has unbounded height, so nothing may grow to fill it.
-                let body = 390.0;
+                let body = (ctx.content_rect().height() - 130.0).clamp(240.0, 390.0);
                 ui.horizontal_top(|ui| {
                     ui.allocate_ui_with_layout(vec2(130.0, body), Layout::top_down(Align::Min), |ui| {
                         for (page, name, tip) in [
