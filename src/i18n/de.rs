@@ -276,7 +276,7 @@ pub const TEXT: &[(&str, &str)] = &[
     ("Filename Prefix", "Filename Prefix"),
     ("Clip Saved Pop-up", "Clip Saved Pop-up"),
     ("Single reusable Win32 GDI overlay (WS_EX_NOACTIVATE | WS_EX_TRANSPARENT) that never steals game focus; red border on error.", "Single reusable Win32 GDI overlay (WS_EX_NOACTIVATE | WS_EX_TRANSPARENT) that never steals game focus; red border on error."),
-    ("Show priority Win32 GDI toast (no focus steal)", "Show priority Win32 GDI toast (no focus steal)"),
+    ("Show priority Win32 GDI toast", "Show priority Win32 GDI toast"),
     ("Position", "Position"),
     ("Auto-hide Duration", "Auto-hide Duration"),
     ("Noise Suppression", "Noise Suppression"),

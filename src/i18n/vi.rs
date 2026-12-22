@@ -357,7 +357,7 @@ pub const TEXT: &[(&str, &str)] = &[
         "Single reusable Win32 GDI overlay (WS_EX_NOACTIVATE | WS_EX_TRANSPARENT) that never steals game focus; red border on error.",
         "1 cửa sổ Win32 GDI duy nhất tái sử dụng (WS_EX_NOACTIVATE | WS_EX_TRANSPARENT) — không cướp focus chuột/phím khi chơi game; viền đỏ nếu lỗi.",
     ),
-    ("Show priority Win32 GDI toast (no focus steal)", "Hiện pop-up Win32 GDI ưu tiên (không cướp focus)"),
+    ("Show priority Win32 GDI toast", "Hiện pop-up Win32 GDI ưu tiên"),
     ("Position", "Vị trí góc"),
     ("Auto-hide Duration", "Thời gian tự ẩn"),
     ("Noise Suppression", "Lọc nhiễu"),

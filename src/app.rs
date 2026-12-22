@@ -2763,7 +2763,7 @@ impl App {
         let response = egui::Modal::new(egui::Id::unique("settings"))
             .frame(egui::Frame::new().fill(GREY7).stroke(Stroke::new(1.0, GREY4)).corner_radius(6).inner_margin(12))
             .show(ctx, |ui| {
-                ui.set_width(660.0);
+                ui.set_width(700.0);
                 ui.label(title_text(ui, tr!("Ajustes", "Settings"), 17.0));
                 ui.add_space(8.0);
                 // Fixed body size: a modal has unbounded height, so nothing may grow to fill it.
@@ -3065,15 +3065,19 @@ fn settings_page(ui: &mut egui::Ui, dialog: &mut SettingsDialog, system: &[Devic
                 ui.horizontal(|ui| {
                     let shown = c.background_image.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
                     let mut text = shown;
-                    ui.add(egui::TextEdit::singleline(&mut text).desired_width(200.0).hint_text(tr!("Ninguna (Yami)", "None (Yami)")).interactive(false));
-                    if ui.button(tr!("Examinar", "Browse")).clicked()
+                    let browse = tr!("Examinar", "Browse");
+                    let clear = tr!("Limpiar", "Clear");
+                    let extra = button_width(ui, browse) + if c.background_image.is_some() { button_width(ui, clear) + 6.0 } else { 0.0 };
+                    let width = fit(ui, 260.0, extra);
+                    ui.add(egui::TextEdit::singleline(&mut text).desired_width(width).hint_text(tr!("Ninguna (Yami)", "None (Yami)")).interactive(false));
+                    if ui.button(browse).clicked()
                         && let Some(file) = file_dialog(frame)
                             .add_filter(tr!("Imágenes", "Images"), &["png", "jpg", "jpeg", "webp"])
                             .pick_file()
                     {
                         c.background_image = Some(file);
                     }
-                    if c.background_image.is_some() && ui.button(tr!("Limpiar", "Clear")).clicked() {
+                    if c.background_image.is_some() && ui.button(clear).clicked() {
                         c.background_image = None;
                     }
                 });
@@ -3199,16 +3203,20 @@ fn settings_page(ui: &mut egui::Ui, dialog: &mut SettingsDialog, system: &[Devic
                 );
                 ui.horizontal(|ui| {
                     let mut path = c.replay_dir.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
-                    let field = egui::TextEdit::singleline(&mut path).desired_width(210.0).hint_text(tr!("Igual que grabación", "Default recording folder"));
+                    let browse = tr!("Examinar", "Browse");
+                    let clear = tr!("Limpiar", "Clear");
+                    let extra = button_width(ui, browse) + if c.replay_dir.is_some() { button_width(ui, clear) + 6.0 } else { 0.0 };
+                    let width = fit(ui, 260.0, extra);
+                    let field = egui::TextEdit::singleline(&mut path).desired_width(width).hint_text(tr!("Igual que grabación", "Default recording folder"));
                     if ui.add(field).changed() {
                         c.replay_dir = if path.trim().is_empty() { None } else { Some(PathBuf::from(path.trim())) };
                     }
-                    if ui.button(tr!("Examinar", "Browse")).clicked()
+                    if ui.button(browse).clicked()
                         && let Some(dir) = file_dialog(frame).set_directory(c.replay_dir.as_deref().unwrap_or(&c.output_dir)).pick_folder()
                     {
                         c.replay_dir = Some(dir);
                     }
-                    if c.replay_dir.is_some() && ui.button(tr!("Limpiar", "Clear")).clicked() {
+                    if c.replay_dir.is_some() && ui.button(clear).clicked() {
                         c.replay_dir = None;
                     }
                 });
@@ -3224,7 +3232,7 @@ fn settings_page(ui: &mut egui::Ui, dialog: &mut SettingsDialog, system: &[Devic
                         "Single reusable Win32 GDI overlay (WS_EX_NOACTIVATE | WS_EX_TRANSPARENT) that never steals game focus; red border on error."
                     ),
                 );
-                ui.checkbox(&mut c.replay_toast_enabled, tr!("Mostrar aviso Win32 (no roba foco)", "Show priority Win32 GDI toast (no focus steal)"));
+                ui.checkbox(&mut c.replay_toast_enabled, tr!("Mostrar aviso Win32", "Show priority Win32 GDI toast"));
                 ui.end_row();
                 ui.label(tr!("Posición", "Position"));
                 combo(ui, "toast_corner", &mut c.replay_toast_corner, &ToastCorner::ALL, |p| p.label().into(), 200.0);
