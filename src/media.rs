@@ -254,15 +254,49 @@ impl<M: Muxer> Outputs<M> {
 
     /// A copy of the replay buffer, to be saved.
     pub fn replay(&self) -> Result<Replay<M>, String> {
+        self.replay_last(None)
+    }
+
+    /// A copy of the trailing `max_seconds` of the replay buffer (or all of it when `None` or `0`),
+    /// starting at the nearest preceding video keyframe so playback starts cleanly.
+    pub fn replay_last(&self, max_seconds: Option<u32>) -> Result<Replay<M>, String> {
         let empty = || tr!("el búfer de repetición todavía está vacío", "the replay buffer is still empty").to_owned();
         let ring = self.replay.as_ref().filter(|r| !r.video.is_empty()).ok_or_else(empty)?;
         let video_format = self.video_format.clone().ok_or_else(empty)?;
+        let start_idx = match max_seconds.filter(|&s| s > 0) {
+            Some(secs) => {
+                let last_time = ring.video.back().map_or(0, |p| p.time);
+                let cutoff = last_time - i64::from(secs) * TICKS_PER_SECOND;
+                let mut best = 0usize;
+                for (i, pkt) in ring.video.iter().enumerate() {
+                    if pkt.key && pkt.time <= cutoff {
+                        best = i;
+                    }
+                    if pkt.time > cutoff {
+                        break;
+                    }
+                }
+                best
+            }
+            None => 0,
+        };
+        let start_time = ring.video[start_idx].time;
         Ok(Replay {
             video_format,
             audio_format: self.audio_format.clone(),
-            video: ring.video.iter().cloned().collect(),
-            audio: ring.audio.iter().cloned().collect(),
+            video: ring.video.iter().skip(start_idx).cloned().collect(),
+            audio: ring.audio.iter().filter(|p| p.time >= start_time).cloned().collect(),
         })
+    }
+
+    /// Live replay ring statistics: `(bytes_used, max_bytes, buffered_duration_100ns)`.
+    pub fn replay_stats(&self) -> Option<(usize, usize, i64)> {
+        let ring = self.replay.as_ref()?;
+        let span = match (ring.video.front(), ring.video.back()) {
+            (Some(a), Some(b)) => (b.time - a.time).max(0),
+            _ => 0,
+        };
+        Some((ring.bytes, ring.max_bytes, span))
     }
 
     /// Set by the encoder before any audio packet.
@@ -1077,5 +1111,22 @@ mod tests {
         let step = TICKS_PER_SECOND / 30;
         let video: Vec<i64> = written.lock().unwrap().iter().filter(|(v, _)| *v).map(|(_, t)| *t).collect();
         assert_eq!(video, (0..120).map(|n| n * step).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn replay_last_keeps_only_requested_trailing_seconds() {
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let mut outputs = Outputs::<FakeMuxer>::default();
+        outputs.set_replay(Some(20));
+        // `feed` inserts a keyframe every 1s (30 frames). Feed 10s so keyframes are at 0..9s.
+        feed(&mut outputs, &written, 0, 10);
+        let full = outputs.replay().unwrap();
+        assert_eq!(full.video.len(), 300);
+        // Trailing 3 seconds from t=9.967s -> cutoff ~6.967s -> keyframe at 6s -> 4s = 120 frames.
+        let quick = outputs.replay_last(Some(3)).unwrap();
+        assert!(quick.video.first().unwrap().key);
+        assert!(quick.video.len() < full.video.len());
+        assert_eq!(quick.video.len(), 120);
+        assert!(quick.audio.first().unwrap().time >= quick.video.first().unwrap().time);
     }
 }

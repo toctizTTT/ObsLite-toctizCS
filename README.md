@@ -2,7 +2,7 @@
 
 > **Bản custom bởi / Customized by:** [toctizTTT](https://github.com/toctizTTT)
 > **Nguồn gốc / Upstream:** Dựa trên [25Dark25/ObsLite](https://github.com/25Dark25/ObsLite) (MIT License) — mọi bản quyền gốc thuộc về tác giả upstream.
-> **Tải bản build Win10 / Win11 x64 / Download:** [Releases (`v0.9.15-custom`)](https://github.com/toctizTTT/ObsLite-toctizCS/releases/latest) · Không cần Visual C++ runtime (`+crt-static`).
+> **Tải bản build Win10 / Win11 x64 / Download:** [Releases (`v0.9.16-custom`)](https://github.com/toctizTTT/ObsLite-toctizCS/releases/latest) · Không cần Visual C++ runtime (`+crt-static`).
 
 <details open>
 <summary><b>🇻🇳 Tiếng Việt — Các tính năng được thêm mới</b></summary>
@@ -16,7 +16,13 @@
    - Chỉnh linh hoạt thời lượng buffer từ **10 giây đến 15 phút** (thanh trượt + ô nhập số).
    - **Giới hạn RAM tối đa (Max RAM MB)** kèm ước lượng RAM theo thời lượng + bitrate hiện tại (tránh tràn RAM máy 8 GB).
    - Chọn **thư mục lưu riêng** cho Replay và **tiền tố tên file** (mặc định `Replay_`).
-   - **Pop-up báo đã lưu clip:** 1 cửa sổ Win32 `WS_POPUP` + GDI tái sử dụng duy nhất trên luồng riêng (`WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT`, hiện bằng `SW_SHOWNOACTIVATE`) — **không cướp focus game**, không tạo GPU/egui context mới, không dùng Windows Toast mặc định; viền đỏ khi lỗi; tùy chỉnh bật/tắt, 4 góc màn hình và thời gian tự ẩn (mặc định `2.5 s`).
+   - **Pop-up báo đã lưu clip:** 1 cửa sổ Win32 `WS_POPUP` + GDI tái sử dụng duy nhất trên luồng riêng (`WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT`, hiện bằng `SW_SHOWNOACTIVATE`) — giao diện bo tròn tối giản với logo **OBS Lite** + `now`, hỗ trợ **blur nền tối nhẹ** hoặc **tắt blur để thành nền đục**, **không cướp focus game**, viền đỏ khi lỗi.
+   - **Tab riêng `Replay Buffer` & AVD:** Gom toàn bộ tùy chỉnh Replay Buffer (kể cả tự bật khi khởi động) vào tab riêng kèm **Quick-Save (cắt N giây cuối)** và **Low-Disk Guard (bảo vệ đầy ổ)**; rê chuột lên bất kỳ tab Settings nào đều hiện chú thích nội dung.
+
+6. **Tab `Clips` kiểu Discord & Trình cắt video MP4 không giảm chất lượng**
+   - Chuyển nhanh giữa `Studio` và `Clips` trên thanh trên cùng.
+   - Thư viện `Clips` lấy trực tiếp từ thư mục Replay (lọc `Today` / `All Clips` / `Favorites`, tìm kiếm, sắp xếp, badge `NEW`, đánh dấu sao yêu thích, mở nhanh hoặc xóa an toàn).
+   - **Clip Trimmer / Editor tích hợp:** xem trước khung hình qua Media Foundation, kéo chọn đoạn `Start` / `End` và cắt stream-copy thuần Rust (`mp4::trim_mp4`) không cần ffmpeg, giữ nguyên 100% chất lượng gốc (lưu bản mới hoặc ghi đè file gốc).
 
 3. **Hình nền tùy chỉnh (Custom Background)**
    - Chọn ảnh cục bộ (`.png`, `.jpg`, `.jpeg`, `.webp`) + nút **Clear** để về nền tối Yami mặc định.
@@ -49,7 +55,13 @@
    - Flexible buffer duration from **10 seconds to 15 minutes** (slider + numeric input).
    - **Max RAM limit (MB)** with live estimated RAM usage based on duration + bitrate (safe for 8 GB systems).
    - Custom **Replay folder** and **filename prefix** (default `Replay_`).
-   - **Clip saved pop-up:** single reusable pure Win32 `WS_POPUP` + GDI window on a dedicated thread (`WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT`, shown via `SW_SHOWNOACTIVATE`) — **never steals game focus**, no extra egui/GPU context, no default Windows Toast; red border on error; toggleable, 4 screen corners, configurable auto-hide duration (default `2.5 s`).
+   - **Clip saved pop-up:** single reusable pure Win32 `WS_POPUP` + GDI card on a dedicated thread (`WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT`, shown via `SW_SHOWNOACTIVATE`) — rounded dark card with circular **OBS Lite** badge + `now`, toggleable **light dark blur** or **solid opaque** background, **never steals game focus**, red border on error.
+   - **Dedicated `Replay Buffer` Settings Tab & AVD:** consolidates all Replay Buffer settings (including startup auto-launch) alongside **Quick-Save trailing seconds** and **Low-Disk Guard**; hovering any Settings tab shows an explanatory tooltip.
+
+6. **Discord-style `Clips` Tab & Lossless MP4 Trimmer**
+   - Switch between `Studio` and `Clips` right from the top bar.
+   - Folder-backed `Clips` library (`Today`, `All Clips`, `Favorites`, Search, Date/Sort filters, `NEW` badge, star favorites, quick open, delete confirmation).
+   - **Built-in Clip Trimmer:** scrubs video frames via Windows Media Foundation and stream-copies trimmed MP4 ranges in pure Rust (zero ffmpeg required, 100% lossless, save as copy or replace original).
 
 3. **Custom Background Image**
    - Pick a local image (`.png`, `.jpg`, `.jpeg`, `.webp`) + **Clear** button to revert to the default Yami dark theme.

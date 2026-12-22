@@ -7,6 +7,7 @@ mod audio;
 mod bg;
 mod camera;
 mod capture;
+mod clips;
 mod config;
 mod media;
 #[cfg(any(windows, target_os = "macos"))]
@@ -33,7 +34,7 @@ use mac as platform;
 use std::path::PathBuf;
 use std::time::Duration;
 
-const ICON_RGBA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/icon64.rgba"));
+pub(crate) const ICON_RGBA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/icon64.rgba"));
 
 fn main() -> eframe::Result {
     #[cfg(target_os = "linux")]

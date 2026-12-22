@@ -6,7 +6,8 @@
 //! included, into one box of data (`mdat`), where only what the full index points to is read.
 
 use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
+use std::ops::Range;
 use std::path::Path;
 
 /// Converts the finished fragmented MP4 at `path`; a file that is not fragmented is left as it is.
@@ -171,6 +172,7 @@ fn fragment_after(r: &mut (impl Read + Seek), from: u64, to: u64) -> io::Result<
 }
 
 /// A box of the index, kept as bytes except for the containers that are rebuilt.
+#[derive(Clone)]
 enum Node {
     Leaf([u8; 4], Vec<u8>),
     Container([u8; 4], Vec<Node>),
@@ -738,6 +740,410 @@ fn convert(file: &mut impl Storage, cut_short: bool) -> io::Result<bool> {
     file.sync()?;
     cover(file, init_header.start, at)?;
     Ok(true)
+}
+
+/// Basic metadata parsed from an MP4 file's `moov` box without reading `mdat`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ClipInfo {
+    pub duration_ms: u64,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Clone, Copy)]
+struct LocatedSample {
+    offset: u64,
+    size: u32,
+    duration: u32,
+    sync: bool,
+    cto: i64,
+    dts: u64,
+    description: u32,
+}
+
+fn read_moov_and_ftyp(file: &mut File) -> io::Result<(Vec<u8>, Vec<Node>)> {
+    let len = file.seek(SeekFrom::End(0))?;
+    let mut at = 0u64;
+    let mut ftyp = Vec::new();
+    let mut moov = None;
+    let mut has_moof = false;
+    while at < len {
+        let header = Header::read(file, at, len)?;
+        if &header.kind == b"ftyp" && ftyp.is_empty() && header.size <= 4096 {
+            let mut raw = vec![0u8; header.size as usize];
+            file.seek(SeekFrom::Start(header.start))?;
+            file.read_exact(&mut raw)?;
+            ftyp = raw;
+        } else if &header.kind == b"moov" {
+            moov = Some(header.read_body(file)?);
+        } else if &header.kind == b"moof" {
+            has_moof = true;
+        }
+        at += header.size;
+    }
+    let body = moov.ok_or_else(|| invalid("missing moov box"))?;
+    let nodes = parse(&body)?;
+    if has_moof {
+        return Err(invalid("fragmented MP4 must be repaired before trimming"));
+    }
+    if ftyp.is_empty() {
+        let mut body = Vec::new();
+        body.extend_from_slice(b"isom");
+        body.extend_from_slice(&0x200u32.to_be_bytes());
+        body.extend_from_slice(b"isomiso2avc1mp41");
+        ftyp.extend_from_slice(&((body.len() + 8) as u32).to_be_bytes());
+        ftyp.extend_from_slice(b"ftyp");
+        ftyp.extend_from_slice(&body);
+    }
+    Ok((ftyp, nodes))
+}
+
+fn read_duration_from_header(body: &[u8], between: usize) -> io::Result<u64> {
+    let at = duration_at(body, between)?;
+    if body[0] == 1 { u64_at(body, at) } else { u32_at(body, at).map(u64::from) }
+}
+
+fn read_tkhd_dimensions(tkhd: &[u8]) -> (u32, u32) {
+    let off = if tkhd.first() == Some(&1) { 88 } else { 76 };
+    if tkhd.len() < off + 8 {
+        return (0, 0);
+    }
+    let w = u32_at(tkhd, off).unwrap_or(0) >> 16;
+    let h = u32_at(tkhd, off + 4).unwrap_or(0) >> 16;
+    (w, h)
+}
+
+/// Reads duration and video dimensions from a finished MP4 file's `moov` box.
+pub fn probe_mp4(path: &Path) -> io::Result<ClipInfo> {
+    let mut file = File::open(path)?;
+    let (_, nodes) = read_moov_and_ftyp(&mut file)?;
+    let mvhd = leaf(&nodes, b"mvhd")?;
+    let movie_scale = u64::from(timescale(mvhd)?.max(1));
+    let movie_dur = read_duration_from_header(mvhd, 4)?;
+    let mut duration_ms = movie_dur.saturating_mul(1000) / movie_scale;
+    let mut width = 0;
+    let mut height = 0;
+    for node in &nodes {
+        let Node::Container(kind, trak) = node else { continue };
+        if kind != b"trak" {
+            continue;
+        }
+        let Ok(mdia) = children(trak, b"mdia") else { continue };
+        if leaf(mdia, b"hdlr").is_ok_and(|h| h.get(8..12) == Some(&b"vide"[..])) {
+            if let Ok(tkhd) = leaf(trak, b"tkhd") {
+                (width, height) = read_tkhd_dimensions(tkhd);
+            }
+            if duration_ms == 0
+                && let Ok(mdhd) = leaf(mdia, b"mdhd")
+            {
+                let s = u64::from(timescale(mdhd)?.max(1));
+                duration_ms = read_duration_from_header(mdhd, 4)?.saturating_mul(1000) / s;
+            }
+        }
+    }
+    Ok(ClipInfo { duration_ms, width, height })
+}
+
+fn parse_trak_samples(trak: &[Node]) -> io::Result<(bool, u32, Vec<LocatedSample>)> {
+    let mdia = children(trak, b"mdia")?;
+    let hdlr = leaf(mdia, b"hdlr")?;
+    let is_video = hdlr.get(8..12) == Some(&b"vide"[..]);
+    let scale = timescale(leaf(mdia, b"mdhd")?)?.max(1);
+    let stbl = children(children(mdia, b"minf")?, b"stbl")?;
+
+    let stsz = leaf(stbl, b"stsz")?;
+    let fixed_size = u32_at(stsz, 4)?;
+    let count = u32_at(stsz, 8)? as usize;
+    if count > 20_000_000 {
+        return Err(invalid("too many samples"));
+    }
+    let sizes: Vec<u32> = if fixed_size != 0 {
+        vec![fixed_size; count]
+    } else {
+        (0..count).map(|i| u32_at(stsz, 12 + i * 4)).collect::<io::Result<_>>()?
+    };
+
+    let chunk_offsets: Vec<u64> = if let Ok(stco) = leaf(stbl, b"stco") {
+        let n = u32_at(stco, 4)? as usize;
+        (0..n).map(|i| u32_at(stco, 8 + i * 4).map(u64::from)).collect::<io::Result<_>>()?
+    } else {
+        let co64 = leaf(stbl, b"co64")?;
+        let n = u32_at(co64, 4)? as usize;
+        (0..n).map(|i| u64_at(co64, 8 + i * 8)).collect::<io::Result<_>>()?
+    };
+
+    let stsc = leaf(stbl, b"stsc")?;
+    let sc_count = u32_at(stsc, 4)? as usize;
+    let mut sc_entries = Vec::with_capacity(sc_count);
+    for i in 0..sc_count {
+        let first = u32_at(stsc, 8 + i * 12)?;
+        let per_chunk = u32_at(stsc, 12 + i * 12)?;
+        let desc = u32_at(stsc, 16 + i * 12)?;
+        sc_entries.push((first, per_chunk, desc));
+    }
+
+    let mut per_chunk_info: Vec<(u32, u32)> = Vec::with_capacity(chunk_offsets.len());
+    for (idx, &(first, per_chunk, desc)) in sc_entries.iter().enumerate() {
+        let next_first = sc_entries.get(idx + 1).map_or(chunk_offsets.len() as u32 + 1, |e| e.0);
+        if first == 0 || next_first < first {
+            return Err(invalid("bad stsc table"));
+        }
+        for _ in first..next_first {
+            per_chunk_info.push((per_chunk, desc));
+        }
+    }
+    if per_chunk_info.len() != chunk_offsets.len() {
+        return Err(invalid("stsc does not match chunk count"));
+    }
+
+    let stts = leaf(stbl, b"stts")?;
+    let ts_count = u32_at(stts, 4)? as usize;
+    let mut durations = Vec::with_capacity(count);
+    for i in 0..ts_count {
+        let run = u32_at(stts, 8 + i * 8)? as usize;
+        let delta = u32_at(stts, 12 + i * 8)?;
+        if durations.len().saturating_add(run) > count {
+            return Err(invalid("stts exceeds sample count"));
+        }
+        durations.extend(std::iter::repeat_n(delta, run));
+    }
+    if durations.len() != count {
+        return Err(invalid("stts sample count mismatch"));
+    }
+
+    let mut sync = vec![true; count];
+    if let Ok(stss) = leaf(stbl, b"stss") {
+        sync.fill(false);
+        let n = u32_at(stss, 4)? as usize;
+        for i in 0..n {
+            let sample_no = u32_at(stss, 8 + i * 4)? as usize;
+            if let Some(slot) = sample_no.checked_sub(1).and_then(|idx| sync.get_mut(idx)) {
+                *slot = true;
+            }
+        }
+    }
+
+    let mut ctos = vec![0i64; count];
+    if let Ok(ctts) = leaf(stbl, b"ctts") {
+        let version = ctts.first().copied().unwrap_or(0);
+        let n = u32_at(ctts, 4)? as usize;
+        let mut cursor = 0usize;
+        for i in 0..n {
+            let run = u32_at(ctts, 8 + i * 8)? as usize;
+            let raw = u32_at(ctts, 12 + i * 8)?;
+            let cto = if version == 1 { i64::from(raw as i32) } else { i64::from(raw) };
+            for _ in 0..run {
+                if let Some(slot) = ctos.get_mut(cursor) {
+                    *slot = cto;
+                }
+                cursor += 1;
+            }
+        }
+    }
+
+    let mut samples = Vec::with_capacity(count);
+    let mut sample_idx = 0usize;
+    let mut dts = 0u64;
+    for (chunk_pos, (chunk_n, desc)) in chunk_offsets.into_iter().zip(per_chunk_info) {
+        let mut pos = chunk_pos;
+        for _ in 0..chunk_n {
+            if sample_idx >= count {
+                return Err(invalid("chunk samples exceed stsz count"));
+            }
+            let size = sizes[sample_idx];
+            let duration = durations[sample_idx];
+            samples.push(LocatedSample {
+                offset: pos,
+                size,
+                duration,
+                sync: sync[sample_idx],
+                cto: ctos[sample_idx],
+                dts,
+                description: desc,
+            });
+            pos = pos.saturating_add(u64::from(size));
+            dts = dts.saturating_add(u64::from(duration));
+            sample_idx += 1;
+        }
+    }
+    if sample_idx != count {
+        return Err(invalid("missing samples in chunks"));
+    }
+    Ok((is_video, scale, samples))
+}
+
+/// Losslessly trims an MP4 file to `[start_ms, end_ms]` by snapping `start_ms` backward to the
+/// nearest keyframe and stream-copying exact encoded video and audio samples into `dst`.
+pub fn trim_mp4(src: &Path, dst: &Path, start_ms: u64, end_ms: u64) -> Result<ClipInfo, String> {
+    if end_ms <= start_ms {
+        return Err("end time must be greater than start time".into());
+    }
+    let mut src_file = File::open(src).map_err(|e| format!("open source MP4: {e}"))?;
+    let (ftyp, init_nodes) = read_moov_and_ftyp(&mut src_file).map_err(|e| format!("read MP4 index: {e}"))?;
+
+    let mut parsed_tracks = Vec::new();
+    for node in &init_nodes {
+        let Node::Container(kind, trak) = node else { continue };
+        if kind != b"trak" {
+            continue;
+        }
+        parsed_tracks.push(parse_trak_samples(trak).map_err(|e| format!("parse MP4 track: {e}"))?);
+    }
+
+    let (video_scale, video_samples) = parsed_tracks
+        .iter()
+        .find(|(is_video, _, _)| *is_video)
+        .map(|(_, s, samples)| (*s, samples))
+        .ok_or_else(|| "MP4 has no video track".to_owned())?;
+    if video_samples.is_empty() {
+        return Err("MP4 video track is empty".into());
+    }
+
+    let start_tick = start_ms.saturating_mul(u64::from(video_scale)) / 1000;
+    let end_tick = end_ms.saturating_mul(u64::from(video_scale)) / 1000;
+
+    let mut v_start_idx = 0usize;
+    for (i, s) in video_samples.iter().enumerate() {
+        if s.dts > start_tick {
+            break;
+        }
+        if s.sync {
+            v_start_idx = i;
+        }
+    }
+    let mut v_end_idx = video_samples.len();
+    for (i, s) in video_samples.iter().enumerate().skip(v_start_idx + 1) {
+        if s.dts >= end_tick {
+            v_end_idx = i;
+            break;
+        }
+    }
+    let clip_start_secs = video_samples[v_start_idx].dts as f64 / f64::from(video_scale);
+    let clip_end_ticks = if v_end_idx < video_samples.len() {
+        video_samples[v_end_idx].dts
+    } else {
+        let last = video_samples.last().unwrap();
+        last.dts.saturating_add(u64::from(last.duration))
+    };
+    let clip_end_secs = clip_end_ticks as f64 / f64::from(video_scale);
+    let trimmed_duration_ms = clip_end_ticks.saturating_sub(video_samples[v_start_idx].dts).saturating_mul(1000) / u64::from(video_scale);
+
+    // Slice samples per track and partition each track into ~1 second contiguous chunks.
+    let mut track_slices: Vec<Vec<LocatedSample>> = Vec::with_capacity(parsed_tracks.len());
+    let mut out_tracks: Vec<Track> = Vec::with_capacity(parsed_tracks.len());
+    let mut chunk_slices: Vec<(usize, Range<usize>, u64)> = Vec::new();
+    let mut mdat_payload_len = 0u64;
+
+    for (track_idx, (is_video, scale, samples)) in parsed_tracks.iter().enumerate() {
+        let (slice_start, slice_end) = if *is_video {
+            (v_start_idx, v_end_idx)
+        } else if samples.is_empty() {
+            (0, 0)
+        } else {
+            let t_start = (clip_start_secs * f64::from(*scale)).round() as u64;
+            let t_end = (clip_end_secs * f64::from(*scale)).round() as u64;
+            let a_start = samples.partition_point(|s| s.dts.saturating_add(u64::from(s.duration)) <= t_start);
+            let a_end = samples.partition_point(|s| s.dts < t_end).max(a_start);
+            (a_start, a_end)
+        };
+        let slice = samples[slice_start..slice_end].to_vec();
+        let out_samples: Vec<Sample> = slice
+            .iter()
+            .map(|s| Sample { size: s.size, duration: s.duration, sync: s.sync, offset: s.cto })
+            .collect();
+
+        let chunk_target = if *is_video { 60 } else { 48 };
+        let mut chunks = Vec::new();
+        let mut pos = 0usize;
+        while pos < slice.len() {
+            let desc = slice[pos].description;
+            let mut end = (pos + chunk_target).min(slice.len());
+            while end > pos && slice[pos..end].iter().any(|s| s.description != desc) {
+                end = pos + slice[pos..end].iter().position(|s| s.description != desc).unwrap();
+            }
+            let chunk_bytes: u64 = slice[pos..end].iter().map(|s| u64::from(s.size)).sum();
+            chunks.push(Chunk { position: mdat_payload_len, samples: (end - pos) as u32, description: desc });
+            chunk_slices.push((track_idx, pos..end, mdat_payload_len));
+            mdat_payload_len = mdat_payload_len.saturating_add(chunk_bytes);
+            pos = end;
+        }
+        track_slices.push(slice);
+        out_tracks.push(Track { id: 0, defaults: Defaults::default(), samples: out_samples, chunks });
+    }
+
+    let mdat_header_len = if mdat_payload_len + 8 > u64::from(u32::MAX) { 16u64 } else { 8u64 };
+    let mut base = (ftyp.len() as u64) + 1024 + mdat_header_len;
+    let mut moov_bytes = Vec::new();
+    for _ in 0..3 {
+        let mut positioned = Vec::with_capacity(out_tracks.len());
+        for t in &out_tracks {
+            positioned.push(Track {
+                id: t.id,
+                defaults: t.defaults,
+                samples: t.samples.clone(),
+                chunks: t
+                    .chunks
+                    .iter()
+                    .map(|c| Chunk { position: base + c.position, samples: c.samples, description: c.description })
+                    .collect(),
+            });
+        }
+        moov_bytes = full_index(init_nodes.clone(), &positioned).map_err(|e| format!("build trimmed MP4 index: {e}"))?;
+        let next_base = (ftyp.len() as u64) + (moov_bytes.len() as u64) + mdat_header_len;
+        if next_base == base {
+            break;
+        }
+        base = next_base;
+    }
+
+    let parent = dst.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let tmp = parent.join(format!(".trim-{}-{}.mp4.tmp", std::process::id(), start_ms));
+    let copy_result: io::Result<()> = (|| {
+        let out_file = File::create(&tmp)?;
+        let mut out = BufWriter::with_capacity(1 << 16, out_file);
+        out.write_all(&ftyp)?;
+        out.write_all(&moov_bytes)?;
+        if mdat_header_len == 16 {
+            out.write_all(&[0, 0, 0, 1, b'm', b'd', b'a', b't'])?;
+            out.write_all(&(mdat_payload_len + 16).to_be_bytes())?;
+        } else {
+            out.write_all(&((mdat_payload_len + 8) as u32).to_be_bytes())?;
+            out.write_all(b"mdat")?;
+        }
+        let mut buf = Vec::new();
+        for (track_idx, range, _) in chunk_slices {
+            for s in &track_slices[track_idx][range] {
+                let len = s.size as usize;
+                if buf.len() < len {
+                    buf.resize(len, 0);
+                }
+                src_file.seek(SeekFrom::Start(s.offset))?;
+                src_file.read_exact(&mut buf[..len])?;
+                out.write_all(&buf[..len])?;
+            }
+        }
+        out.flush()?;
+        out.into_inner().map_err(io::IntoInnerError::into_error)?.sync()?;
+        Ok(())
+    })();
+    drop(src_file);
+    if let Err(e) = copy_result {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("write trimmed MP4: {e}"));
+    }
+    if dst.exists() {
+        let _ = std::fs::remove_file(dst);
+    }
+    if let Err(e) = std::fs::rename(&tmp, dst) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("finalize trimmed MP4: {e}"));
+    }
+
+    let mut info = probe_mp4(dst).unwrap_or_default();
+    if info.duration_ms == 0 {
+        info.duration_ms = trimmed_duration_ms;
+    }
+    Ok(info)
 }
 
 #[cfg(test)]
@@ -1327,5 +1733,42 @@ pub(crate) mod tests {
         assert_eq!((u64_at(&mdhd, 4).unwrap(), u64_at(&mdhd, 12).unwrap(), u32_at(&mdhd, 20).unwrap()), (1, 2, 48_000));
         assert_eq!(u64_at(&mdhd, 24).unwrap(), 5_000_000_000);
         assert_eq!(&mdhd[32..], &[0x55, 0xC4, 0, 0], "language kept");
+    }
+
+    #[test]
+    fn probe_and_trim_mp4_keeps_video_and_audio_within_range() {
+        let (file_bytes, video, audio) = fragmented();
+        let regular = converted(file_bytes, false).unwrap();
+        let dir = std::env::temp_dir().join(format!("obs-lite-trim-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("source.mp4");
+        let dst = dir.join("trimmed.mp4");
+        std::fs::write(&src, &regular).unwrap();
+
+        let probed = probe_mp4(&src).unwrap();
+        assert_eq!(probed.duration_ms, 100);
+
+        // `fragmented()` has 6 video frames of duration 1000 @ timescale 60_000 (100ms);
+        // sync frames at indices 0, 2, 4 -> times 0ms, 33ms, 67ms.
+        let trimmed_info = trim_mp4(&src, &dst, 40, 85).unwrap();
+        assert!(trimmed_info.duration_ms >= 30 && trimmed_info.duration_ms <= 70);
+
+        let out_bytes = std::fs::read(&dst).unwrap();
+        let boxes = top_level(&out_bytes);
+        let moov_start = boxes.iter().find(|(_, k)| k == b"moov").unwrap().0 as usize;
+        let moov_size = u32::from_be_bytes(out_bytes[moov_start..moov_start + 4].try_into().unwrap()) as usize;
+        let moov = parse(&out_bytes[moov_start + 8..moov_start + moov_size]).unwrap();
+        let mut traks = moov.iter().filter_map(|n| match n {
+            Node::Container(k, c) if k == b"trak" => Some(c.as_slice()),
+            _ => None,
+        });
+        let read_v = read_back(&out_bytes, traks.next().unwrap());
+        let read_a = read_back(&out_bytes, traks.next().unwrap());
+        assert_eq!(read_v.len(), 3, "snapped to keyframe 2, kept frames 2..5");
+        assert_eq!(read_v[0].0, content(1, 2, video[2].size));
+        assert_eq!(read_v[2].0, content(1, 4, video[4].size));
+        assert!(!read_a.is_empty() && read_a.len() <= audio.len());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

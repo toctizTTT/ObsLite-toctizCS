@@ -144,7 +144,19 @@ pub fn set_process_priority(_priority: crate::config::ProcessPriority) -> Result
     Ok(())
 }
 
-pub fn replay_toast(_title: &str, _detail: &str, _is_error: bool, _corner: crate::config::ToastCorner, _duration_ms: u32) {}
+pub fn replay_toast(
+    _title: &str,
+    _detail: &str,
+    _now_label: &str,
+    _is_error: bool,
+    _corner: crate::config::ToastCorner,
+    _duration_ms: u32,
+    _blur: bool,
+) {}
+
+pub fn open_file(path: &Path) {
+    open_folder(path);
+}
 
 /// Shows `text` in a desktop notification through the Notification portal (which also works in
 /// the sandbox), on its own thread; one that cannot be shown is left out.

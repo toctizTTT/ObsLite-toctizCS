@@ -267,6 +267,19 @@ pub fn show_in_folder(file: &Path) {
     let _ = explorer().raw_arg(arg).spawn();
 }
 
+/// Opens a local file with its default Windows application on a background thread.
+pub fn open_file(path: &Path) {
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx};
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    use windows::core::{HSTRING, PCWSTR, w};
+    let target = HSTRING::from(path.as_os_str());
+    std::thread::spawn(move || unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        ShellExecuteW(None, w!("open"), &target, PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
+    });
+}
+
 /// Opens a web page in the default browser. Not through Explorer: it splits its arguments at
 /// characters such as `=`, so a link with a query (`?file=msi`) opened the Documents folder.
 /// On a thread of its own, as the browser may take a moment to answer.
@@ -829,18 +842,19 @@ const TOAST_TIMER_ID: usize = 1;
 struct ToastPayload {
     title: Vec<u16>,
     detail: Vec<u16>,
+    now_label: Vec<u16>,
     is_error: bool,
+    blur: bool,
     corner: crate::config::ToastCorner,
     duration_ms: u32,
 }
 
 struct ToastWindow {
-    title: Vec<u16>,
-    detail: Vec<u16>,
+    brand_font: windows::Win32::Graphics::Gdi::HFONT,
     title_font: windows::Win32::Graphics::Gdi::HFONT,
     detail_font: windows::Win32::Graphics::Gdi::HFONT,
-    is_error: bool,
     dpi: i32,
+    blur_applied: Option<bool>,
 }
 
 struct ToastHandle {
@@ -852,7 +866,15 @@ static REPLAY_TOAST: std::sync::OnceLock<Option<ToastHandle>> = std::sync::OnceL
 static TOAST_STATE: std::sync::Mutex<Option<std::sync::Arc<std::sync::Mutex<Option<ToastPayload>>>>> = std::sync::Mutex::new(None);
 
 /// Shows or updates the single persistent pure Win32 GDI replay toast without stealing focus.
-pub fn replay_toast(title: &str, detail: &str, is_error: bool, corner: crate::config::ToastCorner, duration_ms: u32) {
+pub fn replay_toast(
+    title: &str,
+    detail: &str,
+    now_label: &str,
+    is_error: bool,
+    corner: crate::config::ToastCorner,
+    duration_ms: u32,
+    blur: bool,
+) {
     if cfg!(test) {
         return;
     }
@@ -863,7 +885,9 @@ pub fn replay_toast(title: &str, detail: &str, is_error: bool, corner: crate::co
     let payload = ToastPayload {
         title: title.encode_utf16().collect(),
         detail: detail.encode_utf16().collect(),
+        now_label: now_label.encode_utf16().collect(),
         is_error,
+        blur,
         corner,
         duration_ms: duration_ms.clamp(500, 10_000),
     };
@@ -888,7 +912,7 @@ fn spawn_toast_thread() -> Option<ToastHandle> {
 }
 
 fn make_toast_font(height_px: i32, weight: i32) -> windows::Win32::Graphics::Gdi::HFONT {
-    use windows::Win32::Graphics::Gdi::{CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS};
+    use windows::Win32::Graphics::Gdi::{ANTIALIASED_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS};
     use windows::core::w;
     unsafe {
         CreateFontW(
@@ -903,21 +927,66 @@ fn make_toast_font(height_px: i32, weight: i32) -> windows::Win32::Graphics::Gdi
             DEFAULT_CHARSET,
             OUT_DEFAULT_PRECIS,
             CLIP_DEFAULT_PRECIS,
-            CLEARTYPE_QUALITY,
+            ANTIALIASED_QUALITY,
             0,
             w!("Segoe UI"),
         )
     }
 }
 
+fn set_window_blur(hwnd: HWND, enable: bool) {
+    use std::ffi::c_void;
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    use windows::core::{PCSTR, w};
+
+    #[repr(C)]
+    struct AccentPolicy {
+        accent_state: u32,
+        accent_flags: u32,
+        gradient_color: u32,
+        animation_id: u32,
+    }
+    #[repr(C)]
+    struct WindowCompositionAttribData {
+        attrib: u32,
+        pv_data: *mut c_void,
+        cb_data: usize,
+    }
+
+    const WCA_ACCENT_POLICY: u32 = 19;
+    const ACCENT_DISABLED: u32 = 0;
+    const ACCENT_ENABLE_BLURBEHIND: u32 = 3;
+
+    type SetWcaFn = unsafe extern "system" fn(HWND, *mut WindowCompositionAttribData) -> i32;
+    let Ok(user32) = (unsafe { GetModuleHandleW(w!("user32.dll")) }) else { return };
+    let Some(proc) = (unsafe { GetProcAddress(user32, PCSTR(b"SetWindowCompositionAttribute\0".as_ptr())) }) else {
+        return;
+    };
+    let set_wca: SetWcaFn = unsafe { std::mem::transmute(proc) };
+    let mut policy = AccentPolicy {
+        accent_state: if enable { ACCENT_ENABLE_BLURBEHIND } else { ACCENT_DISABLED },
+        accent_flags: 2,
+        gradient_color: 0,
+        animation_id: 0,
+    };
+    let mut data = WindowCompositionAttribData {
+        attrib: WCA_ACCENT_POLICY,
+        pv_data: (&mut policy as *mut AccentPolicy).cast(),
+        cb_data: size_of::<AccentPolicy>(),
+    };
+    unsafe {
+        let _ = set_wca(hwnd, &mut data);
+    }
+}
+
 fn toast_thread_main(ready: std::sync::mpsc::Sender<Option<isize>>) {
     use windows::Win32::Graphics::Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute};
-    use windows::Win32::Graphics::Gdi::{DeleteObject, FW_NORMAL, FW_SEMIBOLD};
+    use windows::Win32::Graphics::Gdi::{DeleteObject, FW_BOLD, FW_NORMAL, FW_SEMIBOLD};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DispatchMessageW, GWLP_USERDATA, GetMessageW, LWA_ALPHA, MSG, RegisterClassW, SetLayeredWindowAttributes,
-        SetWindowDisplayAffinity, SetWindowLongPtrW, WDA_EXCLUDEFROMCAPTURE, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-        WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+        CreateWindowExW, DispatchMessageW, GWLP_USERDATA, GetMessageW, MSG, RegisterClassW, SetWindowDisplayAffinity,
+        SetWindowLongPtrW, WDA_EXCLUDEFROMCAPTURE, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
     };
     use windows::core::{PCWSTR, w};
 
@@ -940,16 +1009,13 @@ fn toast_thread_main(ready: std::sync::mpsc::Sender<Option<isize>>) {
         return;
     };
     let mut state = ToastWindow {
-        title: Vec::new(),
-        detail: Vec::new(),
-        title_font: make_toast_font(14, FW_SEMIBOLD.0 as i32),
+        brand_font: make_toast_font(12, FW_BOLD.0 as i32),
+        title_font: make_toast_font(13, FW_SEMIBOLD.0 as i32),
         detail_font: make_toast_font(12, FW_NORMAL.0 as i32),
-        is_error: false,
         dpi: 96,
+        blur_applied: None,
     };
     unsafe {
-        let _ = SetLayeredWindowAttributes(hwnd, Default::default(), 242, LWA_ALPHA);
-        // Best-effort exclusion from captures so it stays out of recordings on Win10 2004+/Win11.
         let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
         let round = DWMWCP_ROUND;
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &round as *const _ as _, size_of_val(&round) as u32);
@@ -957,6 +1023,7 @@ fn toast_thread_main(ready: std::sync::mpsc::Sender<Option<isize>>) {
     }
     if ready.send(Some(hwnd.0 as isize)).is_err() {
         unsafe {
+            let _ = DeleteObject(state.brand_font.into());
             let _ = DeleteObject(state.title_font.into());
             let _ = DeleteObject(state.detail_font.into());
         }
@@ -969,6 +1036,7 @@ fn toast_thread_main(ready: std::sync::mpsc::Sender<Option<isize>>) {
         }
     }
     unsafe {
+        let _ = DeleteObject(state.brand_font.into());
         let _ = DeleteObject(state.title_font.into());
         let _ = DeleteObject(state.detail_font.into());
     }
@@ -993,7 +1061,6 @@ unsafe fn draw_line(dc: windows::Win32::Graphics::Gdi::HDC, text: &[u16], x: i32
     let fit = usize::try_from(fit).unwrap_or(0).min(text.len());
     let mut shown: Vec<u16> = text[..fit].to_vec();
     if fit < text.len() {
-        // One character less, for the ellipsis (U+2026).
         shown.truncate(fit.saturating_sub(1));
         shown.push(0x2026);
     }
@@ -1005,24 +1072,258 @@ unsafe fn draw_line(dc: windows::Win32::Graphics::Gdi::HDC, text: &[u16], x: i32
     let _ = unsafe { TextOutW(dc, x, y, &shown) };
 }
 
+fn premul_pixel(r: u8, g: u8, b: u8, a: u8) -> u32 {
+    let alpha = u32::from(a);
+    let pr = (u32::from(r) * alpha + 127) / 255;
+    let pg = (u32::from(g) * alpha + 127) / 255;
+    let pb = (u32::from(b) * alpha + 127) / 255;
+    (alpha << 24) | (pr << 16) | (pg << 8) | pb
+}
+
+fn composite_over(dst: u32, sr: u8, sg: u8, sb: u8, sa: u8) -> u32 {
+    if sa == 0 {
+        return dst;
+    }
+    let da = (dst >> 24) & 0xFF;
+    let dr = (dst >> 16) & 0xFF;
+    let dg = (dst >> 8) & 0xFF;
+    let db = dst & 0xFF;
+
+    let a = u32::from(sa);
+    let inv = 255 - a;
+    let sr_p = (u32::from(sr) * a + 127) / 255;
+    let sg_p = (u32::from(sg) * a + 127) / 255;
+    let sb_p = (u32::from(sb) * a + 127) / 255;
+
+    let out_a = (a + (da * inv + 127) / 255).min(255);
+    let out_r = (sr_p + (dr * inv + 127) / 255).min(out_a);
+    let out_g = (sg_p + (dg * inv + 127) / 255).min(out_a);
+    let out_b = (sb_p + (db * inv + 127) / 255).min(out_a);
+    (out_a << 24) | (out_r << 16) | (out_g << 8) | out_b
+}
+
+fn draw_rounded_card(width: i32, height: i32, radius: f32, blur: bool, is_error: bool) -> Vec<u32> {
+    let mut pixels = vec![0u32; (width * height) as usize];
+    let hw = width as f32 * 0.5;
+    let hh = height as f32 * 0.5;
+    let r = radius.min(hw - 1.5).min(hh - 1.5);
+    let bx = hw - r - 0.5;
+    let by = hh - r - 0.5;
+    let (bg_r, bg_g, bg_b, bg_a) = if blur { (20u8, 22u8, 28u8, 182u8) } else { (24u8, 26u8, 33u8, 248u8) };
+    let (bd_r, bd_g, bd_b, bd_a) = if is_error {
+        (230u8, 62u8, 90u8, 228u8)
+    } else if blur {
+        (165u8, 172u8, 190u8, 120u8)
+    } else {
+        (132u8, 138u8, 156u8, 145u8)
+    };
+
+    for y in 0..height {
+        let py = y as f32 + 0.5 - hh;
+        for x in 0..width {
+            let px = x as f32 + 0.5 - hw;
+            let qx = px.abs() - bx;
+            let qy = py.abs() - by;
+            let ox = qx.max(0.0);
+            let oy = qy.max(0.0);
+            let dist = (ox * ox + oy * oy).sqrt() + qx.max(qy).min(0.0) - r;
+            let fill_cov = (0.5 - dist).clamp(0.0, 1.0);
+            if fill_cov <= 0.0 {
+                continue;
+            }
+            let base = premul_pixel(bg_r, bg_g, bg_b, (f32::from(bg_a) * fill_cov).round() as u8);
+            // Crisp 1px anti-aliased inner rim near `dist in [-1.0, 0.5]`.
+            let rim_cov = ((1.0 - (dist + 0.35).abs() * 1.15).clamp(0.0, 1.0)) * fill_cov;
+            pixels[(y * width + x) as usize] = composite_over(base, bd_r, bd_g, bd_b, (f32::from(bd_a) * rim_cov).round() as u8);
+        }
+    }
+    pixels
+}
+
+fn draw_circular_logo(pixels: &mut [u32], width: i32, height: i32, cx: f32, cy: f32, radius: f32) {
+    let icon = crate::ICON_RGBA;
+    if icon.len() < 64 * 64 * 4 || radius <= 1.0 {
+        return;
+    }
+    let min_x = ((cx - radius - 1.5).floor() as i32).max(0);
+    let max_x = ((cx + radius + 1.5).ceil() as i32).min(width - 1);
+    let min_y = ((cy - radius - 1.5).floor() as i32).max(0);
+    let max_y = ((cy + radius + 1.5).ceil() as i32).min(height - 1);
+    let inv_d = 1.0 / (2.0 * radius);
+
+    for y in min_y..=max_y {
+        for x in min_x..=max_x {
+            let dx = x as f32 + 0.5 - cx;
+            let dy = y as f32 + 0.5 - cy;
+            let d = (dx * dx + dy * dy).sqrt();
+            let circle_cov = (radius - d + 0.5).clamp(0.0, 1.0);
+            if circle_cov <= 0.0 {
+                continue;
+            }
+            let u = ((dx + radius) * inv_d * 63.0).clamp(0.0, 63.0);
+            let v = ((dy + radius) * inv_d * 63.0).clamp(0.0, 63.0);
+            let sx = (u.round() as usize).min(63);
+            let sy = (v.round() as usize).min(63);
+            let p = (sy * 64 + sx) * 4;
+            let a = (f32::from(icon[p + 3]) * circle_cov).round() as u8;
+            let idx = (y * width + x) as usize;
+            // Subtle dark circle plate behind translucent edge pixels of the OBS icon.
+            let backed = composite_over(pixels[idx], 16, 18, 24, (230.0 * circle_cov).round() as u8);
+            pixels[idx] = composite_over(backed, icon[p], icon[p + 1], icon[p + 2], a);
+        }
+    }
+}
+
+unsafe fn draw_text_to_card(
+    pixels: &mut [u32],
+    card_w: i32,
+    card_h: i32,
+    font: windows::Win32::Graphics::Gdi::HFONT,
+    text: &[u16],
+    dst_x: i32,
+    top: i32,
+    bottom: i32,
+    max_width: i32,
+    color: (u8, u8, u8),
+) {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::Graphics::Gdi::{
+        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, CreateSolidBrush, DIB_RGB_COLORS,
+        DeleteDC, DeleteObject, FillRect, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+    };
+    let box_h = (bottom - top).max(1);
+    let box_w = max_width.min(card_w - dst_x).max(0);
+    if text.is_empty() || box_w <= 0 {
+        return;
+    }
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: box_w,
+            biHeight: -box_h,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    unsafe {
+        let dc = CreateCompatibleDC(None);
+        let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+        let Ok(dib) = CreateDIBSection(Some(dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) else {
+            let _ = DeleteDC(dc);
+            return;
+        };
+        let old_bmp = SelectObject(dc, dib.into());
+        let old_font = SelectObject(dc, font.into());
+        let black = CreateSolidBrush(windows::Win32::Foundation::COLORREF(0));
+        let rect = RECT { left: 0, top: 0, right: box_w, bottom: box_h };
+        FillRect(dc, &rect, black);
+        let _ = DeleteObject(black.into());
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, windows::Win32::Foundation::COLORREF(0x00FF_FFFF));
+        draw_line(dc, text, 0, 0, box_h, box_w);
+        let _ = windows::Win32::Graphics::Gdi::GdiFlush();
+
+        if !bits.is_null() {
+            let src = std::slice::from_raw_parts(bits.cast::<u32>(), (box_w * box_h) as usize);
+            for y in 0..box_h {
+                let cy = top + y;
+                if cy < 0 || cy >= card_h {
+                    continue;
+                }
+                for x in 0..box_w {
+                    let cx = dst_x + x;
+                    if cx < 0 || cx >= card_w {
+                        continue;
+                    }
+                    let px = src[(y * box_w + x) as usize];
+                    let r = ((px >> 16) & 0xFF) as u8;
+                    let g = ((px >> 8) & 0xFF) as u8;
+                    let b = (px & 0xFF) as u8;
+                    let cov = r.max(g).max(b);
+                    if cov > 0 {
+                        let idx = (cy * card_w + cx) as usize;
+                        pixels[idx] = composite_over(pixels[idx], color.0, color.1, color.2, cov);
+                    }
+                }
+            }
+        }
+        SelectObject(dc, old_font);
+        SelectObject(dc, old_bmp);
+        let _ = DeleteObject(dib.into());
+        let _ = DeleteDC(dc);
+    }
+}
+
+unsafe fn present_layered_card(hwnd: HWND, pixels: &[u32], x: i32, y: i32, width: i32, height: i32) {
+    use windows::Win32::Foundation::{COLORREF, POINT, SIZE};
+    use windows::Win32::Graphics::Gdi::{
+        AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, CreateCompatibleDC, CreateDIBSection,
+        DIB_RGB_COLORS, DeleteDC, DeleteObject, SelectObject,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        HWND_TOPMOST, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, ShowWindow, ULW_ALPHA,
+        UpdateLayeredWindow,
+    };
+
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width,
+            biHeight: -height,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    unsafe {
+        let dc = CreateCompatibleDC(None);
+        let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+        let Ok(dib) = CreateDIBSection(Some(dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) else {
+            let _ = DeleteDC(dc);
+            return;
+        };
+        if !bits.is_null() {
+            std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits.cast::<u32>(), pixels.len());
+        }
+        let old = SelectObject(dc, dib.into());
+        let pt_dst = POINT { x, y };
+        let pt_src = POINT { x: 0, y: 0 };
+        let size = SIZE { cx: width, cy: height };
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        let _ = UpdateLayeredWindow(hwnd, None, Some(&pt_dst), Some(&size), Some(dc), Some(&pt_src), COLORREF(0), Some(&blend), ULW_ALPHA);
+        SelectObject(dc, old);
+        let _ = DeleteObject(dib.into());
+        let _ = DeleteDC(dc);
+        let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    }
+}
+
 unsafe extern "system" fn toast_procedure(
     window: HWND,
     message: u32,
     wparam: windows::Win32::Foundation::WPARAM,
     lparam: windows::Win32::Foundation::LPARAM,
 ) -> windows::Win32::Foundation::LRESULT {
-    use windows::Win32::Foundation::{COLORREF, LRESULT, POINT, RECT, SIZE};
+    use windows::Win32::Foundation::{LRESULT, POINT, SIZE};
     use windows::Win32::Graphics::Gdi::{
-        BeginPaint, CreatePen, CreateSolidBrush, DeleteObject, EndPaint, FillRect, FW_NORMAL, FW_SEMIBOLD, GetDC, GetMonitorInfoW,
-        GetTextExtentPoint32W, InvalidateRect, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, PAINTSTRUCT, PS_SOLID,
-        Rectangle, ReleaseDC, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+        CreateRoundRectRgn, DeleteObject, FW_BOLD, FW_NORMAL, FW_SEMIBOLD, GetDC, GetMonitorInfoW, GetTextExtentPoint32W,
+        MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, ReleaseDC, SelectObject, SetWindowRgn,
     };
     use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
     use windows::Win32::UI::WindowsAndMessaging::{
-        DefWindowProcW, GWLP_USERDATA, GetClientRect, GetCursorPos, GetWindowLongPtrW, HWND_TOPMOST, KillTimer, SW_HIDE,
-        SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetTimer, SetWindowPos, ShowWindow, WM_PAINT, WM_TIMER,
+        DefWindowProcW, GWLP_USERDATA, GetCursorPos, GetWindowLongPtrW, KillTimer, SW_HIDE, SetTimer, ShowWindow, WM_TIMER,
     };
-    let rgb = |r: u8, g: u8, b: u8| COLORREF(u32::from(r) | u32::from(g) << 8 | u32::from(b) << 16);
 
     match message {
         WM_APP_REPLAY_TOAST => {
@@ -1044,32 +1345,45 @@ unsafe extern "system" fn toast_procedure(
                 if dpi != state.dpi {
                     state.dpi = dpi;
                     unsafe {
+                        let _ = DeleteObject(state.brand_font.into());
                         let _ = DeleteObject(state.title_font.into());
                         let _ = DeleteObject(state.detail_font.into());
                     }
-                    state.title_font = make_toast_font(14 * dpi / 96, FW_SEMIBOLD.0 as i32);
+                    state.brand_font = make_toast_font(12 * dpi / 96, FW_BOLD.0 as i32);
+                    state.title_font = make_toast_font(13 * dpi / 96, FW_SEMIBOLD.0 as i32);
                     state.detail_font = make_toast_font(12 * dpi / 96, FW_NORMAL.0 as i32);
                 }
                 let px = |pts: i32| pts * state.dpi / 96;
-                state.title = payload.title;
-                state.detail = payload.detail;
-                state.is_error = payload.is_error;
+                let brand: Vec<u16> = "OBS LITE".encode_utf16().collect();
 
-                let (mut ts, mut ds) = (SIZE::default(), SIZE::default());
+                let (mut bs, mut ns, mut ts, mut ds) = (SIZE::default(), SIZE::default(), SIZE::default(), SIZE::default());
                 unsafe {
                     let dc = GetDC(None);
-                    let old = SelectObject(dc, state.title_font.into());
-                    let _ = GetTextExtentPoint32W(dc, &state.title, &mut ts);
+                    let old = SelectObject(dc, state.brand_font.into());
+                    let _ = GetTextExtentPoint32W(dc, &brand, &mut bs);
                     SelectObject(dc, state.detail_font.into());
-                    let _ = GetTextExtentPoint32W(dc, &state.detail, &mut ds);
+                    let _ = GetTextExtentPoint32W(dc, &payload.now_label, &mut ns);
+                    let _ = GetTextExtentPoint32W(dc, &payload.detail, &mut ds);
+                    SelectObject(dc, state.title_font.into());
+                    let _ = GetTextExtentPoint32W(dc, &payload.title, &mut ts);
                     SelectObject(dc, old);
                     ReleaseDC(None, dc);
                 }
                 let work = info.rcWork;
-                let max_w = (work.right - work.left - px(48)).max(px(180));
-                let width = (px(16 + 16 + 8) + ts.cx.max(ds.cx)).clamp(px(200), max_w.min(px(460)));
-                let has_detail = !state.detail.is_empty();
-                let height = if has_detail { px(12 + 12 + 3) + ts.cy + ds.cy } else { px(20) + ts.cy };
+                let max_w = (work.right - work.left - px(48)).max(px(240));
+                let logo_size = px(18);
+                let pad_x = px(16);
+                let pad_y = px(11);
+                let header_w = logo_size + px(8) + bs.cx + px(24) + ns.cx;
+                let body_w = ts.cx.max(ds.cx);
+                let width = (pad_x * 2 + header_w.max(body_w)).clamp(px(290), max_w.min(px(440)));
+                let has_detail = !payload.detail.is_empty();
+                let header_h = logo_size.max(bs.cy).max(ns.cy);
+                let height = if has_detail {
+                    pad_y * 2 + header_h + px(6) + ts.cy + px(2) + ds.cy
+                } else {
+                    pad_y * 2 + header_h + px(6) + ts.cy
+                };
                 let margin = px(20);
                 let (x, y) = match payload.corner {
                     crate::config::ToastCorner::TopLeft => (work.left + margin, work.top + margin),
@@ -1077,10 +1391,89 @@ unsafe extern "system" fn toast_procedure(
                     crate::config::ToastCorner::BottomLeft => (work.left + margin, work.bottom - height - margin),
                     crate::config::ToastCorner::BottomRight => (work.right - width - margin, work.bottom - height - margin),
                 };
+
+                let radius = px(18);
+                if state.blur_applied != Some(payload.blur) {
+                    set_window_blur(window, payload.blur);
+                    state.blur_applied = Some(payload.blur);
+                }
                 unsafe {
-                    let _ = SetWindowPos(window, Some(HWND_TOPMOST), x, y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-                    let _ = ShowWindow(window, SW_SHOWNOACTIVATE);
-                    let _ = InvalidateRect(Some(window), None, true);
+                    if payload.blur {
+                        let rgn = CreateRoundRectRgn(0, 0, width + 1, height + 1, radius * 2, radius * 2);
+                        let _ = SetWindowRgn(window, Some(rgn), false);
+                    } else {
+                        let _ = SetWindowRgn(window, None, false);
+                    }
+                }
+
+                let mut pixels = draw_rounded_card(width, height, radius as f32, payload.blur, payload.is_error);
+                let logo_cx = pad_x as f32 + logo_size as f32 * 0.5;
+                let logo_cy = pad_y as f32 + header_h as f32 * 0.5;
+                draw_circular_logo(&mut pixels, width, height, logo_cx, logo_cy, logo_size as f32 * 0.5);
+
+                let text_w = (width - pad_x * 2).max(40);
+                let brand_x = pad_x + logo_size + px(8);
+                let now_x = (width - pad_x - ns.cx).max(brand_x + px(4));
+                let header_bot = pad_y + header_h;
+                let title_top = header_bot + px(4);
+                let title_bot = title_top + ts.cy + px(2);
+                let title_color = if payload.is_error { (255, 146, 162) } else { (248, 250, 254) };
+                unsafe {
+                    draw_text_to_card(
+                        &mut pixels,
+                        width,
+                        height,
+                        state.brand_font,
+                        &brand,
+                        brand_x,
+                        pad_y,
+                        header_bot,
+                        (now_x - brand_x - px(6)).max(20),
+                        (245, 247, 252),
+                    );
+                    draw_text_to_card(
+                        &mut pixels,
+                        width,
+                        height,
+                        state.detail_font,
+                        &payload.now_label,
+                        now_x,
+                        pad_y,
+                        header_bot,
+                        width - pad_x - now_x,
+                        (212, 217, 228),
+                    );
+                    draw_text_to_card(
+                        &mut pixels,
+                        width,
+                        height,
+                        state.title_font,
+                        &payload.title,
+                        pad_x,
+                        title_top,
+                        title_bot,
+                        text_w,
+                        title_color,
+                    );
+                    if has_detail {
+                        let detail_top = title_bot;
+                        let detail_bot = (detail_top + ds.cy + px(2)).min(height - pad_y + px(2));
+                        draw_text_to_card(
+                            &mut pixels,
+                            width,
+                            height,
+                            state.detail_font,
+                            &payload.detail,
+                            pad_x,
+                            detail_top,
+                            detail_bot,
+                            text_w,
+                            (196, 202, 216),
+                        );
+                    }
+                }
+                unsafe {
+                    present_layered_card(window, &pixels, x, y, width, height);
                     SetTimer(Some(window), TOAST_TIMER_ID, payload.duration_ms, None);
                 }
             }
@@ -1091,52 +1484,6 @@ unsafe extern "system" fn toast_procedure(
                 let _ = KillTimer(Some(window), TOAST_TIMER_ID);
                 let _ = ShowWindow(window, SW_HIDE);
             }
-            LRESULT(0)
-        }
-        WM_PAINT => {
-            let ptr = unsafe { GetWindowLongPtrW(window, GWLP_USERDATA) } as *mut ToastWindow;
-            let mut ps = PAINTSTRUCT::default();
-            let dc = unsafe { BeginPaint(window, &mut ps) };
-            if let Some(state) = unsafe { ptr.as_mut() } {
-                let px = |pts: i32| pts * state.dpi / 96;
-                let mut area = RECT::default();
-                let _ = unsafe { GetClientRect(window, &mut area) };
-                unsafe {
-                    let bg = CreateSolidBrush(rgb(0x1E, 0x20, 0x28));
-                    let border_col = if state.is_error { rgb(0xE3, 0x3B, 0x57) } else { rgb(0x37, 0xD2, 0x47) };
-                    let pen = CreatePen(PS_SOLID, px(2).max(1), border_col);
-                    let old_brush = SelectObject(dc, bg.into());
-                    let old_pen = SelectObject(dc, pen.into());
-                    let _ = Rectangle(dc, area.left, area.top, area.right, area.bottom);
-                    SelectObject(dc, old_pen);
-                    SelectObject(dc, old_brush);
-                    let _ = DeleteObject(pen.into());
-                    // Left accent stripe.
-                    let stripe = RECT { left: area.left, top: area.top, right: (area.left + px(4)).min(area.right), bottom: area.bottom };
-                    let accent = CreateSolidBrush(border_col);
-                    FillRect(dc, &stripe, accent);
-                    let _ = DeleteObject(accent.into());
-                    let _ = DeleteObject(bg.into());
-
-                    SetBkMode(dc, TRANSPARENT);
-                    let old_font = SelectObject(dc, state.title_font.into());
-                    SetTextColor(dc, if state.is_error { rgb(0xFF, 0x7B, 0x8F) } else { rgb(0xE8, 0xEA, 0xF0) });
-                    let left = px(16);
-                    let right = (area.right - px(14)).max(left);
-                    let max_width = right - left;
-                    if state.detail.is_empty() {
-                        draw_line(dc, &state.title, left, area.top, area.bottom, max_width);
-                    } else {
-                        let mid = area.top + (area.bottom - area.top) / 2;
-                        draw_line(dc, &state.title, left, area.top + px(8), mid + px(2), max_width);
-                        SelectObject(dc, state.detail_font.into());
-                        SetTextColor(dc, rgb(0xA6, 0xAC, 0xBD));
-                        draw_line(dc, &state.detail, left, mid - px(1), area.bottom - px(8), max_width);
-                    }
-                    SelectObject(dc, old_font);
-                }
-            }
-            let _ = unsafe { EndPaint(window, &ps) };
             LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(window, message, wparam, lparam) },

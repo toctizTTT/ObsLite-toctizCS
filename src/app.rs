@@ -21,6 +21,7 @@ use crate::audio::{self, Device, Input, InputKind, METER_FLOOR, METER_FRAME, Mix
 use crate::bg::BackgroundCache;
 use crate::camera::{self, Camera, CameraConfig, CameraDevice, CameraFrame, PixelRect, Place};
 use crate::capture::{self, EncoderOptions, RecordConfig, Session, SessionOptions, Source, SourceId};
+use crate::clips::{ClipsAction, ClipsState};
 use crate::platform::encoder::{Encoder, Outputs, PendingFile};
 use crate::config::{
     AUDIO_BITRATES_KBPS, BackgroundMode, Config, EncoderPreference, EncoderPreset, HOTKEY_ACTIONS, Hotkeys, MAX_VOLUME,
@@ -183,10 +184,17 @@ struct Status {
     error: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum WorkspaceTab {
+    Studio,
+    Clips,
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum SettingsPage {
     General,
     Output,
+    ReplayBuffer,
     Audio,
     Video,
     Hotkeys,
@@ -371,6 +379,12 @@ pub struct App {
     auto_replay: Option<AutoReplayState>,
     /// Cached custom background image texture (decoded once per path change).
     bg: BackgroundCache,
+    /// Active top-level UI workspace (`Studio` vs Discord-style `Clips` gallery).
+    workspace: WorkspaceTab,
+    /// Clips gallery state, cached thumbnails, and MP4 trimmer editor.
+    clips: ClipsState,
+    /// Clip paths created in this session (marked `NEW` in the Clips library).
+    saved_clips_session: HashSet<PathBuf>,
     /// A newer release, once an update check has answered.
     update: Option<Release>,
     update_check: Option<UpdateCheck>,
@@ -485,6 +499,9 @@ impl App {
                 next_try: Instant::now() + Duration::from_millis(600),
             }),
             bg: BackgroundCache::default(),
+            workspace: WorkspaceTab::Studio,
+            clips: ClipsState::default(),
+            saved_clips_session: HashSet::new(),
             update: None,
             update_check: None,
             update_dialog: false,
@@ -1072,10 +1089,24 @@ impl App {
 
     /// Saves the replay buffer as a new file, in the background.
     fn save_replay(&mut self, ctx: &egui::Context) {
-        let toast_cfg = (self.config.replay_toast_enabled, self.config.replay_toast_corner, self.config.replay_toast_duration_ms);
+        let toast_cfg = (
+            self.config.replay_toast_enabled,
+            self.config.replay_toast_corner,
+            self.config.replay_toast_duration_ms,
+            self.config.replay_toast_blur,
+        );
+        let now_label = tr!("ahora", "now").to_owned();
         let notify_err = |msg: &str| {
             if toast_cfg.0 {
-                crate::platform::sys::replay_toast(tr!("Error al guardar clip", "Clip save failed"), msg, true, toast_cfg.1, toast_cfg.2);
+                crate::platform::sys::replay_toast(
+                    tr!("Error al guardar clip", "Clip save failed"),
+                    msg,
+                    &now_label,
+                    true,
+                    toast_cfg.1,
+                    toast_cfg.2,
+                    toast_cfg.3,
+                );
             }
         };
         let running = self.active_session().filter(|_| self.is_replaying()).map(|session| &session.shared.outputs);
@@ -1094,7 +1125,25 @@ impl App {
             notify_err(&msg);
             return self.set_status(msg, None, true);
         }
-        let replay = outputs.lock().unwrap().replay();
+        if self.config.replay_low_disk_guard_mb > 0 {
+            let probe_dir = if dir.exists() { dir.as_path() } else { dir.parent().unwrap_or(&dir) };
+            let min_bytes = u64::from(self.config.replay_low_disk_guard_mb) * 1024 * 1024;
+            if let Some(free) = crate::platform::sys::free_space(probe_dir)
+                && free < min_bytes
+            {
+                let free_mb = free / (1024 * 1024);
+                let msg = tr!(
+                    "Espacio libre insuficiente ({} MB < límite {} MB).",
+                    "Low disk space ({} MB free < {} MB guard).",
+                    free_mb,
+                    self.config.replay_low_disk_guard_mb
+                );
+                notify_err(&msg);
+                return self.set_status(msg, None, true);
+            }
+        }
+        let max_secs = (self.config.replay_quick_save_seconds > 0).then_some(self.config.replay_quick_save_seconds);
+        let replay = outputs.lock().unwrap().replay_last(max_secs);
         let replay = match replay {
             Ok(replay) => replay,
             Err(e) => {
@@ -1111,13 +1160,13 @@ impl App {
             Ok(path) => {
                 if toast_cfg.0 {
                     let short = path.file_name().and_then(|n| n.to_str()).unwrap_or("replay.mp4");
-                    crate::platform::sys::replay_toast(tr!("Clip guardado", "Clip saved"), short, false, toast_cfg.1, toast_cfg.2);
+                    crate::platform::sys::replay_toast(tr!("Clip guardado", "Clip saved"), short, &now_label, false, toast_cfg.1, toast_cfg.2, toast_cfg.3);
                 }
                 saved(tr!("Repetición guardada en '{}'", "Replay saved to '{}'", crate::platform::sys::display_path(&path).display()), path)
             }
             Err(e) => {
                 if toast_cfg.0 {
-                    crate::platform::sys::replay_toast(tr!("Error al guardar clip", "Clip save failed"), &e, true, toast_cfg.1, toast_cfg.2);
+                    crate::platform::sys::replay_toast(tr!("Error al guardar clip", "Clip save failed"), &e, &now_label, true, toast_cfg.1, toast_cfg.2, toast_cfg.3);
                 }
                 failed(tr!("No se pudo guardar la repetición: {}", "Could not save the replay: {}", e))
             }
@@ -1376,6 +1425,7 @@ impl App {
         self.set_taskbar_button(false);
         self.hidden = true;
         self.closed_at = Some(Instant::now());
+        self.clips.release_textures();
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
     }
 
@@ -1730,6 +1780,10 @@ impl App {
             if let Some(path) = &status.file {
                 self.config.recording_finished(path);
                 self.kept_replay.take_if(|kept| kept.path.as_ref() == Some(path));
+                if !status.error {
+                    self.saved_clips_session.insert(path.clone());
+                    self.clips.mark_dirty();
+                }
             }
             self.announce(status);
         }
@@ -1861,8 +1915,15 @@ impl App {
         c.replay_dir = new.replay_dir.filter(|p| p.is_absolute());
         c.replay_prefix = sanitize_replay_prefix(&new.replay_prefix);
         c.replay_toast_enabled = new.replay_toast_enabled;
+        c.replay_toast_blur = new.replay_toast_blur;
         c.replay_toast_corner = new.replay_toast_corner;
         c.replay_toast_duration_ms = new.replay_toast_duration_ms.clamp(500, 10_000);
+        c.replay_quick_save_seconds = if new.replay_quick_save_seconds == 0 {
+            0
+        } else {
+            new.replay_quick_save_seconds.clamp(5, c.replay_seconds)
+        };
+        c.replay_low_disk_guard_mb = new.replay_low_disk_guard_mb.min(50_000);
         c.start_with_windows = new.start_with_windows;
         c.auto_start_replay = new.auto_start_replay;
         c.background_image = new.background_image.filter(|p| p.is_absolute());
@@ -2063,6 +2124,37 @@ impl App {
                 ui.separator();
                 ui.label(RichText::new(concat!("Obs Lite ", env!("CARGO_PKG_VERSION"))).small().color(TEXT_MUTED));
             });
+            ui.add_space(10.0);
+            let studio_active = self.workspace == WorkspaceTab::Studio;
+            let studio_btn = Button::new(RichText::new(tr!("Estudio", "Studio")).color(if studio_active { Color32::WHITE } else { TEXT_LIGHT }))
+                .fill(if studio_active { PRIMARY } else { GREY6 });
+            if ui
+                .add(studio_btn.min_size(vec2(64.0, 22.0)))
+                .on_hover_text(tr!(
+                    "Vista previa, Sources, Audio Mixer y controles de grabación.",
+                    "Main recording studio: Capture Preview, Sources, Audio Mixer, and Controls."
+                ))
+                .clicked()
+            {
+                self.workspace = WorkspaceTab::Studio;
+                self.clips.release_textures();
+            }
+            let clips_active = self.workspace == WorkspaceTab::Clips;
+            let badge_n = self.clips.new_count();
+            let clips_label = if badge_n > 0 { format!("Clips ({badge_n})") } else { "Clips".to_owned() };
+            let clips_btn = Button::new(RichText::new(clips_label).color(if clips_active { Color32::WHITE } else { TEXT_LIGHT }))
+                .fill(if clips_active { PRIMARY } else { GREY6 });
+            if ui
+                .add(clips_btn.min_size(vec2(64.0, 22.0)))
+                .on_hover_text(tr!(
+                    "Galería de clips del Replay Buffer con favoritos y editor de recorte sin pérdida.",
+                    "Replay Buffer Clips gallery with Favorites and lossless MP4 trimmer."
+                ))
+                .clicked()
+            {
+                self.workspace = WorkspaceTab::Clips;
+                self.clips.mark_dirty();
+            }
         });
     }
 
@@ -2770,19 +2862,69 @@ impl App {
                 let body = 390.0;
                 ui.horizontal_top(|ui| {
                     ui.allocate_ui_with_layout(vec2(130.0, body), Layout::top_down(Align::Min), |ui| {
-                        for (page, name) in [
-                            (SettingsPage::General, tr!("General", "General")),
-                            (SettingsPage::Output, tr!("Salida", "Output")),
-                            (SettingsPage::Audio, tr!("Audio", "Audio")),
-                            (SettingsPage::Video, tr!("Vídeo", "Video")),
-                            (SettingsPage::Hotkeys, tr!("Atajos", "Hotkeys")),
-                            (SettingsPage::Advanced, tr!("Avanzado", "Advanced")),
+                        for (page, name, tip) in [
+                            (
+                                SettingsPage::General,
+                                tr!("General", "General"),
+                                tr!(
+                                    "Idioma, bandeja del sistema, notificaciones, inicio con Windows y fondo personalizado.",
+                                    "Language, System Tray behavior, Start with Windows, and custom Background."
+                                ),
+                            ),
+                            (
+                                SettingsPage::Output,
+                                tr!("Salida", "Output"),
+                                tr!(
+                                    "Carpeta de grabación principal, calidad MP4 y pistas de audio.",
+                                    "Main Recording Path, Quality preset, MP4 format, and multi-track Audio."
+                                ),
+                            ),
+                            (
+                                SettingsPage::ReplayBuffer,
+                                "Replay Buffer",
+                                tr!(
+                                    "Todo Replay Buffer y AVD: auto-inicio, duración, Max RAM, quick-save, pop-up blur/opaco y carpeta de clips.",
+                                    "All Replay Buffer & AVD options: auto-start, duration, Max RAM, quick-save, disk guard, and popup blur/solid."
+                                ),
+                            ),
+                            (
+                                SettingsPage::Audio,
+                                tr!("Audio", "Audio"),
+                                tr!(
+                                    "Dispositivos de escritorio, Mic/Aux y supresión de ruido RNNoise.",
+                                    "Desktop Audio, Mic/Aux inputs, and real-time RNNoise suppression."
+                                ),
+                            ),
+                            (
+                                SettingsPage::Video,
+                                tr!("Vídeo", "Video"),
+                                tr!(
+                                    "Resolución base/salida, FPS, estirar 16:9 y FPS de vista previa.",
+                                    "Capture resolution, output FPS, Stretch 16:9, and Preview FPS."
+                                ),
+                            ),
+                            (
+                                SettingsPage::Hotkeys,
+                                tr!("Atajos", "Hotkeys"),
+                                tr!(
+                                    "Atajos globales para grabar, pausar, Replay Buffer, Save Replay y Push-to-Talk.",
+                                    "Global hotkeys for Record, Pause, Replay Buffer, Save Replay, and Push-to-Talk."
+                                ),
+                            ),
+                            (
+                                SettingsPage::Advanced,
+                                tr!("Avanzado", "Advanced"),
+                                tr!(
+                                    "Encoder hardware (NVENC/QSV/AMF), Video Bitrate, Rate Control, GOP y prioridad CPU.",
+                                    "Hardware Encoder (NVENC/QSV/AMF), Video Bitrate, Rate Control, GOP, and Process Priority."
+                                ),
+                            ),
                         ] {
                             let selected = dialog.page == page;
                             let button = Button::new(name)
                                 .fill(if selected { PRIMARY } else { Color32::TRANSPARENT })
                                 .min_size(vec2(130.0, 28.0));
-                            if ui.add(button).clicked() {
+                            if ui.add(button).on_hover_text(tip).clicked() {
                                 // A hotkey wait only makes sense on its own page.
                                 (dialog.page, dialog.capturing) = (page, None);
                             }
@@ -3015,16 +3157,6 @@ fn settings_page(ui: &mut egui::Ui, dialog: &mut SettingsDialog, system: &[Devic
                     );
                     ui.checkbox(&mut c.start_with_windows, tr!("Iniciar con Windows (minimizado)", "Start with Windows (minimized)"));
                     ui.end_row();
-                    label_tip(
-                        ui,
-                        tr!("Replay automático", "Auto Replay Buffer"),
-                        tr!(
-                            "Inicia el Replay Buffer automáticamente al abrir la app (incluso oculta en la bandeja), reintentando hasta 3 veces si el dispositivo aún no está listo.",
-                            "Automatically starts the Replay Buffer on launch (including when minimized to tray), retrying up to 3 times (2 s apart) if capture devices are not ready yet."
-                        ),
-                    );
-                    ui.checkbox(&mut c.auto_start_replay, tr!("Iniciar búfer de repetición al abrir", "Start Replay Buffer automatically on launch"));
-                    ui.end_row();
                     ui.label(tr!("Actualizaciones", "Updates"));
                     ui.checkbox(&mut c.check_updates, tr!("Buscar versiones nuevas al iniciar", "Check for new versions at startup"));
                     ui.end_row();
@@ -3037,17 +3169,6 @@ fn settings_page(ui: &mut egui::Ui, dialog: &mut SettingsDialog, system: &[Devic
                         ),
                     );
                     ui.checkbox(&mut c.hide_from_capture, tr!("Ocultar Obs Lite de la captura de pantalla", "Hide Obs Lite from screen capture"));
-                    ui.end_row();
-                } else {
-                    label_tip(
-                        ui,
-                        tr!("Replay automático", "Auto Replay Buffer"),
-                        tr!(
-                            "Inicia el Replay Buffer automáticamente al abrir la app (incluso oculta en la bandeja), reintentando hasta 3 veces si el dispositivo aún no está listo.",
-                            "Automatically starts the Replay Buffer on launch (including when minimized to tray), retrying up to 3 times (2 s apart) if capture devices are not ready yet."
-                        ),
-                    );
-                    ui.checkbox(&mut c.auto_start_replay, tr!("Iniciar búfer de repetición al abrir", "Start Replay Buffer automatically on launch"));
                     ui.end_row();
                 }
             });
@@ -3155,12 +3276,23 @@ fn settings_page(ui: &mut egui::Ui, dialog: &mut SettingsDialog, system: &[Devic
                 ui.checkbox(&mut c.separate_audio_tracks, tr!("Cada fuente en su pista, además de la mezcla", "Each source on its own track, plus the mix"));
                 ui.end_row();
             });
-            ui.add_space(8.0);
-            group_title(ui, tr!("Búfer de repetición", "Replay Buffer"));
+        }
+        SettingsPage::ReplayBuffer => {
+            group_title(ui, "Replay Buffer");
             grid("replay").show(ui, |ui| {
                 label_tip(
                     ui,
-                    tr!("Duración", "Maximum Replay Time"),
+                    tr!("Inicio automático", "Auto-Start"),
+                    tr!(
+                        "Inicia el Replay Buffer automáticamente al abrir la app (incluso oculta en la bandeja), reintentando hasta 3 veces si el dispositivo aún no está listo.",
+                        "Automatically starts Replay Buffer on launch (including minimized to tray), retrying up to 3 times (2 s apart) if devices are not ready."
+                    ),
+                );
+                ui.checkbox(&mut c.auto_start_replay, tr!("Iniciar Replay Buffer al abrir", "Start Replay Buffer on launch"));
+                ui.end_row();
+                label_tip(
+                    ui,
+                    tr!("Duración del buffer", "Buffer Length"),
                     tr!(
                         "Segundos guardados continuamente en memoria RAM (de 10 s a 15 min) para guardar al instante con Save Replay.",
                         "Seconds kept continuously in RAM (10 s to 15 min) for instant saving via Save Replay."
@@ -3176,10 +3308,10 @@ fn settings_page(ui: &mut egui::Ui, dialog: &mut SettingsDialog, system: &[Devic
                 ui.end_row();
                 label_tip(
                     ui,
-                    tr!("Límite máx. RAM", "Max RAM Limit"),
+                    tr!("Límite Max RAM", "Max RAM Limit"),
                     tr!(
-                        "Tope máximo de memoria RAM para el Replay Buffer. Si se supera, descarta los intervalos más antiguos para evitar saturar sistemas con 8 GB de RAM.",
-                        "Hard RAM cap for the Replay Buffer. Oldest keyframe chunks are dropped automatically above this limit to prevent OOM on 8 GB systems."
+                        "Tope máximo de RAM para Replay Buffer. Si se supera, descarta intervalos antiguos para proteger equipos con 8 GB de RAM.",
+                        "Hard RAM cap for Replay Buffer. Drops oldest GOP intervals above this cap to prevent OOM on 8 GB systems."
                     ),
                 );
                 let (ew, eh) = c.resolution.apply((1920, 1080));
@@ -3195,10 +3327,10 @@ fn settings_page(ui: &mut egui::Ui, dialog: &mut SettingsDialog, system: &[Devic
                 ui.end_row();
                 label_tip(
                     ui,
-                    tr!("Carpeta de clips", "Replay Folder"),
+                    tr!("Carpeta de clips", "Clips Folder"),
                     tr!(
-                        "Carpeta propia para guardar clips de Replay; si queda vacía usa la ruta de grabación principal.",
-                        "Optional separate save folder for Replay clips; leave empty to use the main Recording Path."
+                        "Carpeta propia para guardar Replay Clips (y mostrada en la pestaña Clips); vacía usa la carpeta de grabación.",
+                        "Separate folder for saved Replay clips (also used by the Clips tab); leave empty for the main Recording Path."
                     ),
                 );
                 ui.horizontal(|ui| {
@@ -3206,7 +3338,7 @@ fn settings_page(ui: &mut egui::Ui, dialog: &mut SettingsDialog, system: &[Devic
                     let browse = tr!("Examinar", "Browse");
                     let clear = tr!("Limpiar", "Clear");
                     let extra = button_width(ui, browse) + if c.replay_dir.is_some() { button_width(ui, clear) + 6.0 } else { 0.0 };
-                    let width = fit(ui, 260.0, extra);
+                    let width = fit(ui, 240.0, extra);
                     let field = egui::TextEdit::singleline(&mut path).desired_width(width).hint_text(tr!("Igual que grabación", "Default recording folder"));
                     if ui.add(field).changed() {
                         c.replay_dir = if path.trim().is_empty() { None } else { Some(PathBuf::from(path.trim())) };
@@ -3224,24 +3356,73 @@ fn settings_page(ui: &mut egui::Ui, dialog: &mut SettingsDialog, system: &[Devic
                 ui.label(tr!("Prefijo de archivo", "Filename Prefix"));
                 ui.add(egui::TextEdit::singleline(&mut c.replay_prefix).desired_width(200.0).hint_text("Replay_"));
                 ui.end_row();
+            });
+            ui.add_space(10.0);
+            group_title(ui, "Replay Buffer (AVD)");
+            grid("replay_avd").show(ui, |ui| {
+                label_tip(
+                    ui,
+                    tr!("Quick-Save (segundos)", "Quick-Save Tail"),
+                    tr!(
+                        "0 = guarda todo el buffer; si pones 10..60 s, Save Replay recorta al instante solo los últimos N segundos desde el keyframe previo.",
+                        "0 = save full buffer; set N seconds to quickly save only the trailing clip from its nearest preceding keyframe."
+                    ),
+                );
+                ui.horizontal(|ui| {
+                    ui.add(egui::DragValue::new(&mut c.replay_quick_save_seconds).range(0..=c.replay_seconds).speed(1.0).suffix(" s"));
+                    let hint = if c.replay_quick_save_seconds == 0 {
+                        tr!("(Buffer completo)", "(0 = Full buffer)")
+                    } else {
+                        tr!("(Solo últimos N s)", "(Trailing seconds)")
+                    };
+                    ui.label(RichText::new(hint).small().color(TEXT_MUTED));
+                });
+                ui.end_row();
+                label_tip(
+                    ui,
+                    tr!("Protección de disco", "Low-Disk Guard"),
+                    tr!(
+                        "Bloquea Save Replay si el disco tiene menos espacio libre que este mínimo (0 = desactivado).",
+                        "Refuses Save Replay and notifies you if free disk space drops below this MB threshold (0 = off)."
+                    ),
+                );
+                ui.add(egui::DragValue::new(&mut c.replay_low_disk_guard_mb).range(0..=50_000).speed(128.0).suffix(" MB"));
+                ui.end_row();
                 label_tip(
                     ui,
                     tr!("Pop-up clip guardado", "Clip Saved Pop-up"),
                     tr!(
-                        "Ventana Win32 GDI ligera y reutilizable (WS_EX_NOACTIVATE | WS_EX_TRANSPARENT): muestra el clip guardado encima de juegos sin robar foco ni ratón/teclado.",
-                        "Single reusable Win32 GDI overlay (WS_EX_NOACTIVATE | WS_EX_TRANSPARENT) that never steals game focus; red border on error."
+                        "Tarjeta flotante Win32 GDI sin robo de foco (WS_EX_NOACTIVATE | WS_EX_TRANSPARENT) sobre juegos; borde rojo si hay error.",
+                        "Single reusable Win32 GDI floating toast (WS_EX_NOACTIVATE | WS_EX_TRANSPARENT) with rounded OBS badge; red rim on error."
                     ),
                 );
-                ui.checkbox(&mut c.replay_toast_enabled, tr!("Mostrar aviso Win32", "Show priority Win32 GDI toast"));
+                ui.checkbox(&mut c.replay_toast_enabled, tr!("Mostrar pop-up Win32", "Show priority Win32 Pop-up"));
+                ui.end_row();
+                label_tip(
+                    ui,
+                    tr!("Desenfoque (Blur)", "Pop-up Blur"),
+                    tr!(
+                        "Activa blur oscuro suave en el fondo del pop-up; desactívalo para un fondo sólido opaco más legible sobre escenas claras.",
+                        "Enables subtle dark background blur on the toast card; uncheck for a solid opaque dark popup."
+                    ),
+                );
+                ui.add_enabled(
+                    c.replay_toast_enabled,
+                    egui::Checkbox::new(&mut c.replay_toast_blur, tr!("Blur suave (desmarcar = sólido opaco)", "Light Blur (uncheck = opaque)")),
+                );
                 ui.end_row();
                 ui.label(tr!("Posición", "Position"));
-                combo(ui, "toast_corner", &mut c.replay_toast_corner, &ToastCorner::ALL, |p| p.label().into(), 200.0);
+                ui.add_enabled_ui(c.replay_toast_enabled, |ui| {
+                    combo(ui, "toast_corner", &mut c.replay_toast_corner, &ToastCorner::ALL, |p| p.label().into(), 200.0);
+                });
                 ui.end_row();
                 ui.label(tr!("Duración del aviso", "Auto-hide Duration"));
-                let mut secs = c.replay_toast_duration_ms as f32 / 1000.0;
-                if ui.add(egui::Slider::new(&mut secs, 0.5..=10.0).suffix(" s").fixed_decimals(1)).changed() {
-                    c.replay_toast_duration_ms = (secs * 1000.0).round() as u32;
-                }
+                ui.add_enabled_ui(c.replay_toast_enabled, |ui| {
+                    let mut secs = c.replay_toast_duration_ms as f32 / 1000.0;
+                    if ui.add(egui::Slider::new(&mut secs, 0.5..=10.0).suffix(" s").fixed_decimals(1)).changed() {
+                        c.replay_toast_duration_ms = (secs * 1000.0).round() as u32;
+                    }
+                });
                 ui.end_row();
             });
         }
@@ -3505,7 +3686,8 @@ impl eframe::App for App {
         self.save_changed_settings();
         let hidden = self.hidden || preview_hidden(ctx.input(|i| i.viewport().visible()), self.last_drawn.elapsed());
         // A disabled preview makes no pictures either, except while a region is being picked on it.
-        let no_preview = (hidden && self.config.auto_disable_preview_in_tray) || (!self.config.preview && !self.picking_region);
+        let on_clips = self.workspace == WorkspaceTab::Clips;
+        let no_preview = (hidden && self.config.auto_disable_preview_in_tray) || (!self.config.preview && !self.picking_region) || on_clips;
         // Hidden whole by another window, the window is drawn but nothing of the preview shows:
         // the capture looks at each picture due, the camera and the refresh here at each pass (a
         // new screen picture, or within a second).
@@ -3538,7 +3720,7 @@ impl eframe::App for App {
         // The meters fall only while drawn: hidden or covered, they would keep the window waking 15
         // times a second for nothing. They start again from silence when it shows (a covered
         // window is looked at again within a second).
-        let meters_shown = !hidden && !covered;
+        let meters_shown = !hidden && !covered && !on_clips;
         for input in [&self.system, &self.mic, &self.app_audio].into_iter().flatten() {
             input.shared.set_shown(meters_shown);
         }
@@ -3566,8 +3748,15 @@ impl eframe::App for App {
             let bg_painter = ctx.layer_painter(egui::LayerId::background());
             self.bg.paint(&bg_painter, full, self.config.background_mode, self.config.background_dim);
         }
-        let with_screen = self.update_texture(&ctx);
-        self.update_camera_texture(&ctx, with_screen);
+        let on_clips = self.workspace == WorkspaceTab::Clips;
+        if !on_clips {
+            let with_screen = self.update_texture(&ctx);
+            self.update_camera_texture(&ctx, with_screen);
+        }
+        let clips_dir = self.config.replay_dir.as_ref().filter(|p| p.is_absolute()).unwrap_or(&self.config.output_dir).clone();
+        if !self.hidden && !on_clips {
+            self.clips.sync_badge_count(&clips_dir, &self.saved_clips_session);
+        }
         // No lines between the parts of the window: the docks stand out by being lighter.
         let bar_fill = if has_bg { Color32::from_rgba_unmultiplied(0x13, 0x14, 0x1A, 175) } else { GREY8 };
         let area_fill = if has_bg { Color32::TRANSPARENT } else { GREY8 };
@@ -3577,15 +3766,93 @@ impl eframe::App for App {
             .frame(bar.inner_margin(Margin::symmetric(10, 4)))
             .show_separator_line(false)
             .show(ui, |ui| self.status_bar(ui));
-        egui::Panel::bottom("docks")
-            .frame(egui::Frame::new().fill(area_fill).inner_margin(Margin::symmetric(4, 4)))
-            .show_separator_line(false)
-            .resizable(false)
-            .exact_size(DOCK_HEIGHT)
-            .show(ui, |ui| self.docks(ui));
-        egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(area_fill).inner_margin(Margin::same(6)))
-            .show(ui, |ui| self.preview_area(ui));
+        if on_clips {
+            let replay_active = self.is_replaying();
+            let replay_stats = self
+                .active_session()
+                .filter(|_| replay_active)
+                .map(|s| &s.shared.outputs)
+                .or(self.kept_replay.as_ref().map(|k| &k.outputs))
+                .and_then(|o| o.lock().ok().and_then(|guard| guard.replay_stats()));
+            let save_hotkey = self.config.hotkeys.save_replay.as_deref().map(str::to_owned);
+            let toast_cfg = (
+                self.config.replay_toast_enabled,
+                self.config.replay_toast_corner,
+                self.config.replay_toast_duration_ms,
+                self.config.replay_toast_blur,
+            );
+            let clips_action = egui::CentralPanel::default()
+                .frame(egui::Frame::new().fill(area_fill).inner_margin(Margin::same(0)))
+                .show(ui, |ui| {
+                    self.clips.ui(
+                        ui,
+                        &ctx,
+                        &clips_dir,
+                        save_hotkey.as_deref(),
+                        &mut self.config.favorite_clips,
+                        &self.saved_clips_session,
+                        replay_stats,
+                        replay_active,
+                    )
+                })
+                .inner;
+            match clips_action {
+                ClipsAction::None => {}
+                ClipsAction::OpenReplaySettings => {
+                    self.refresh_devices();
+                    self.settings = Some(SettingsDialog {
+                        draft: self.config.clone(),
+                        page: SettingsPage::ReplayBuffer,
+                        capturing: None,
+                    });
+                    self.sync_hotkeys();
+                }
+                ClipsAction::FavoritesChanged => {
+                    let _ = self.config.save();
+                }
+                ClipsAction::ClipSaved { path, replaced } => {
+                    self.saved_clips_session.insert(path.clone());
+                    let short = path.file_name().and_then(|n| n.to_str()).unwrap_or("clip.mp4");
+                    let title = if replaced { tr!("Clip recortado", "Clip trimmed") } else { tr!("Copia guardada", "Trimmed copy saved") };
+                    if toast_cfg.0 {
+                        crate::platform::sys::replay_toast(
+                            title,
+                            short,
+                            tr!("ahora", "now"),
+                            false,
+                            toast_cfg.1,
+                            toast_cfg.2,
+                            toast_cfg.3,
+                        );
+                    }
+                    self.set_status(format!("{title}: {short}"), Some(path), false);
+                }
+                ClipsAction::ClipFailed { error } => {
+                    if toast_cfg.0 {
+                        crate::platform::sys::replay_toast(
+                            tr!("Error al recortar", "Trim failed"),
+                            &error,
+                            tr!("ahora", "now"),
+                            true,
+                            toast_cfg.1,
+                            toast_cfg.2,
+                            toast_cfg.3,
+                        );
+                    }
+                    self.set_status(error, None, true);
+                }
+            }
+        } else {
+            egui::Panel::bottom("docks")
+                .frame(egui::Frame::new().fill(area_fill).inner_margin(Margin::symmetric(4, 4)))
+                .show_separator_line(false)
+                .resizable(false)
+                .exact_size(DOCK_HEIGHT)
+                .show(ui, |ui| self.docks(ui));
+            egui::CentralPanel::default()
+                .frame(egui::Frame::new().fill(area_fill).inner_margin(Margin::same(6)))
+                .show(ui, |ui| self.preview_area(ui));
+        }
         self.settings_dialog(&ctx, frame);
         self.update_dialog(&ctx);
         // The meters were just updated: a sound that woke the window keeps it drawing.
@@ -4834,6 +5101,9 @@ mod tests {
             quitting: false,
             auto_replay: None,
             bg: BackgroundCache::default(),
+            workspace: WorkspaceTab::Studio,
+            clips: ClipsState::default(),
+            saved_clips_session: HashSet::new(),
             update: None,
             update_check: None,
             update_dialog: false,
@@ -5825,7 +6095,15 @@ mod tests {
     #[test]
     fn the_settings_dialog_keeps_its_width_on_every_page_in_every_language() {
         let _language = LANGUAGE.lock().unwrap_or_else(|e| e.into_inner());
-        let pages = [SettingsPage::General, SettingsPage::Output, SettingsPage::Audio, SettingsPage::Video, SettingsPage::Hotkeys, SettingsPage::Advanced];
+        let pages = [
+            SettingsPage::General,
+            SettingsPage::Output,
+            SettingsPage::ReplayBuffer,
+            SettingsPage::Audio,
+            SettingsPage::Video,
+            SettingsPage::Hotkeys,
+            SettingsPage::Advanced,
+        ];
         // The Hotkeys page also while its first and last rows wait for a key, and while a second
         // combination is being added (row 13: push-to-talk's).
         let cases = pages.map(|page| (page, None)).into_iter().chain([(SettingsPage::Hotkeys, Some(0)), (SettingsPage::Hotkeys, Some(6)), (SettingsPage::Hotkeys, Some(13))]);

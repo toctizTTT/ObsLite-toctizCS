@@ -521,10 +521,18 @@ pub struct Config {
     pub replay_prefix: String,
     /// Show the lightweight Win32 GDI toast when a replay is saved or fails.
     pub replay_toast_enabled: bool,
+    /// Enable light blur behind the replay toast (turn off for a solid dark popup).
+    pub replay_toast_blur: bool,
     /// Screen corner where the replay toast appears.
     pub replay_toast_corner: ToastCorner,
     /// Auto-hide time for the replay toast, in milliseconds.
     pub replay_toast_duration_ms: u32,
+    /// Optional quick-save duration in seconds (`0` saves the full buffer).
+    pub replay_quick_save_seconds: u32,
+    /// Minimum free disk space (MB) required before saving a replay (`0` disables check).
+    pub replay_low_disk_guard_mb: u32,
+    /// Clip files starred as favorites in the Clips library.
+    pub favorite_clips: Vec<PathBuf>,
     /// Launch Obs Lite minimized to the tray when Windows starts.
     pub start_with_windows: bool,
     /// Automatically start the replay buffer after launch.
@@ -610,8 +618,12 @@ impl Default for Config {
             replay_dir: None,
             replay_prefix: "Replay_".to_owned(),
             replay_toast_enabled: true,
+            replay_toast_blur: true,
             replay_toast_corner: ToastCorner::TopRight,
             replay_toast_duration_ms: 2500,
+            replay_quick_save_seconds: 0,
+            replay_low_disk_guard_mb: 1024,
+            favorite_clips: Vec::new(),
             start_with_windows: false,
             auto_start_replay: false,
             background_image: None,
@@ -737,6 +749,11 @@ impl Config {
         self.replay_max_ram_mb = self.replay_max_ram_mb.clamp(64, 8192);
         self.replay_prefix = sanitize_replay_prefix(&self.replay_prefix);
         self.replay_toast_duration_ms = self.replay_toast_duration_ms.clamp(500, 10_000);
+        if self.replay_quick_save_seconds != 0 {
+            self.replay_quick_save_seconds = self.replay_quick_save_seconds.clamp(5, self.replay_seconds);
+        }
+        self.replay_low_disk_guard_mb = self.replay_low_disk_guard_mb.min(50_000);
+        self.favorite_clips.retain(|p| p.is_absolute());
         if self.replay_dir.as_ref().is_some_and(|p| !p.is_absolute()) {
             self.replay_dir = None;
         }
@@ -1415,6 +1432,20 @@ mod tests {
         assert_eq!(c.process_priority, ProcessPriority::Normal);
         assert!(c.auto_disable_preview_in_tray);
         assert!(!c.encoder_log);
+    }
+
+    #[test]
+    fn replay_avd_fields_clamp_and_default_safely() {
+        let c = Config::parse(r#"{"replay_seconds": 30, "replay_quick_save_seconds": 999, "replay_low_disk_guard_mb": 999999, "replay_toast_blur": false}"#)
+            .unwrap()
+            .within_range();
+        assert_eq!(c.replay_quick_save_seconds, 30);
+        assert_eq!(c.replay_low_disk_guard_mb, 50_000);
+        assert!(!c.replay_toast_blur);
+        let d = Config::default();
+        assert!(d.replay_toast_blur);
+        assert_eq!(d.replay_quick_save_seconds, 0);
+        assert_eq!(d.replay_low_disk_guard_mb, 1024);
     }
 
     #[test]

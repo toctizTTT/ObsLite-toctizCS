@@ -3,6 +3,7 @@
 pub mod audio;
 pub mod camera;
 pub mod capture;
+pub mod clip;
 mod duplication;
 pub mod encoder;
 pub mod hotkeys;
