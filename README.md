@@ -1,6 +1,68 @@
-# Obs Lite
+# Obs Lite — Custom Edition (`toctizTTT`)
 
-> **Source / Upstream:** Based on [25Dark25/ObsLite](https://github.com/25Dark25/ObsLite) (MIT License).
+> **Bản custom bởi / Customized by:** [toctizTTT](https://github.com/toctizTTT)
+> **Nguồn gốc / Upstream:** Dựa trên [25Dark25/ObsLite](https://github.com/25Dark25/ObsLite) (MIT License) — mọi bản quyền gốc thuộc về tác giả upstream.
+> **Tải bản build Windows x64 / Download:** [Releases (`v0.9.13-custom`)](https://github.com/toctizTTT/ObsLite-toctizCS/releases/latest) · Không cần Visual C++ runtime (`+crt-static`).
+
+<details open>
+<summary><b>🇻🇳 Tiếng Việt — Các tính năng được thêm mới</b></summary>
+
+1. **Khởi động cùng Windows, chạy ẩn System Tray & tự bật Instant Replay**
+   - **Start with Windows:** ghi/xóa `"<exe>" --minimized` vào `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (không cần quyền Admin).
+   - **Close to tray & chạy ẩn:** bấm nút `X` sẽ ẩn xuống system tray thay vì thoát (chỉ thoát hẳn khi chọn **Exit** từ tray hoặc menu `File`); hỗ trợ cờ `--minimized` khởi động thẳng xuống tray, không nháy cửa sổ.
+   - **Instant Replay on Startup:** tùy chọn tự bật Replay Buffer ngay khi mở app (kể cả khi ẩn dưới tray), retry nhẹ không treo UI tối đa **3 lần** (cách nhau 2 giây).
+
+2. **Tùy biến sâu Instant Replay & Pop-up ưu tiên (Win32 GDI thuần)**
+   - Chỉnh linh hoạt thời lượng buffer từ **10 giây đến 15 phút** (thanh trượt + ô nhập số).
+   - **Giới hạn RAM tối đa (Max RAM MB)** kèm ước lượng RAM theo thời lượng + bitrate hiện tại (tránh tràn RAM máy 8 GB).
+   - Chọn **thư mục lưu riêng** cho Replay và **tiền tố tên file** (mặc định `Replay_`).
+   - **Pop-up báo đã lưu clip:** 1 cửa sổ Win32 `WS_POPUP` + GDI tái sử dụng duy nhất trên luồng riêng (`WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT`, hiện bằng `SW_SHOWNOACTIVATE`) — **không cướp focus game**, không tạo GPU/egui context mới, không dùng Windows Toast mặc định; viền đỏ khi lỗi; tùy chỉnh bật/tắt, 4 góc màn hình và thời gian tự ẩn (mặc định `2.5 s`).
+
+3. **Hình nền tùy chỉnh (Custom Background)**
+   - Chọn ảnh cục bộ (`.png`, `.jpg`, `.jpeg`, `.webp`) + nút **Clear** để về nền tối Yami mặc định.
+   - Thanh trượt **Overlay Dim** giữ chữ, nút bấm và Audio Mixer dễ đọc.
+   - Chế độ hiển thị: **Fill (Cover)** / **Fit** / **Stretch**.
+   - Decode & resize tối đa `1920px` **đúng 1 lần** rồi cache thành texture của egui; không decode lại mỗi frame và không render khi ẩn dưới tray.
+
+4. **Tab `Advanced` (nối thật vào backend)**
+   - Có cảnh báo ở đầu tab và nút **Reset to Defaults**.
+   - **Video & Encoder:** chọn encoder (`Auto` / `Intel QuickSync` / `NVIDIA NVENC` / `AMD AMF` / `Software`), Video Bitrate (Kbps, `0 = Auto`), Rate Control (`VBR` / `CBR` / `CQP`), Keyframe Interval (1–10s), Preset (`Low Latency` / `Balanced` / `Quality`), Target FPS (15–240), Output Resolution (`Native` / `1440p` / `1080p` / `720p`).
+   - **Audio:** Audio Bitrate (`128` / `160` / `192` / `256` / `320 kbps`; *MS AAC trên Windows thường hỗ trợ tối đa 192 kbps và sẽ tự fallback nếu bị từ chối*).
+   - **System & Performance:** Process Priority (`Normal` / `Above Normal` / `High`), công tắc **Auto-disable Preview when minimized / in tray** (mặc định bật), công tắc ghi log chẩn đoán `encoder.log`.
+
+</details>
+
+<details open>
+<summary><b>🇬🇧 English — Added Custom Features</b></summary>
+
+1. **Startup, Close to Tray & Auto Instant Replay**
+   - **Start with Windows:** adds/removes `"<exe>" --minimized` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (no Admin required).
+   - **Close to tray & hidden launch:** clicking `X` hides to the system tray instead of exiting (use **Exit** in tray or `File` menu to quit); supports `--minimized` to launch straight into the tray without flashing the window.
+   - **Instant Replay on Startup:** optionally starts the Replay Buffer automatically on launch (including when hidden in tray) with up to **3 non-blocking retries** (2 s apart).
+
+2. **Extended Instant Replay & Priority Win32 GDI Toast**
+   - Flexible buffer duration from **10 seconds to 15 minutes** (slider + numeric input).
+   - **Max RAM limit (MB)** with live estimated RAM usage based on duration + bitrate (safe for 8 GB systems).
+   - Custom **Replay folder** and **filename prefix** (default `Replay_`).
+   - **Clip saved pop-up:** single reusable pure Win32 `WS_POPUP` + GDI window on a dedicated thread (`WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT`, shown via `SW_SHOWNOACTIVATE`) — **never steals game focus**, no extra egui/GPU context, no default Windows Toast; red border on error; toggleable, 4 screen corners, configurable auto-hide duration (default `2.5 s`).
+
+3. **Custom Background Image**
+   - Pick a local image (`.png`, `.jpg`, `.jpeg`, `.webp`) + **Clear** button to revert to the default Yami dark theme.
+   - **Overlay Dim** slider to keep text, buttons, and Audio Mixer readable.
+   - Display modes: **Fill (Cover)** / **Fit** / **Stretch**.
+   - Decoded and downscaled (max `1920px`) **once** and cached as an egui texture; never re-decoded per frame and never rendered while hidden in tray.
+
+4. **`Advanced` Settings Tab (wired directly to backend)**
+   - Includes a warning banner and **Reset to Defaults** button.
+   - **Video & Encoder:** encoder preference (`Auto` / `Intel QuickSync` / `NVIDIA NVENC` / `AMD AMF` / `Software`), Video Bitrate (Kbps, `0 = Auto`), Rate Control (`VBR` / `CBR` / `CQP`), Keyframe Interval (1–10s), Preset (`Low Latency` / `Balanced` / `Quality`), Target FPS (15–240), Output Resolution (`Native` / `1440p` / `1080p` / `720p`).
+   - **Audio:** Audio Bitrate (`128` / `160` / `192` / `256` / `320 kbps`; *Windows built-in AAC typically caps at 192 kbps and safely falls back if higher values are rejected*).
+   - **System & Performance:** Process Priority (`Normal` / `Above Normal` / `High`), **Auto-disable Preview when minimized / in tray** (on by default), and optional encoder diagnostics logging (`encoder.log`).
+
+</details>
+
+---
+
+# Obs Lite (Upstream README)
 
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/17716/badge)](https://www.bestpractices.dev/projects/17716)
 [![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/25Dark25/ObsLite/badge)](https://scorecard.dev/viewer/?uri=github.com/25Dark25/ObsLite)
