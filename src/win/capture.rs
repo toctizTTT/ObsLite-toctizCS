@@ -643,6 +643,11 @@ impl Sink {
                 let input = if is_region { area } else { crate::config::canvas_size(rec.stretch_16_9, area) };
                 let output = rec.resolution.apply(input);
                 let fps = crate::config::fitting_fps(self.flags.fps, output);
+                let bitrate = if rec.encoder.video_bitrate_kbps > 0 {
+                    rec.encoder.video_bitrate_kbps.clamp(500, 100_000) * 1000
+                } else {
+                    rec.quality.bitrate(output.0, output.1, fps)
+                };
                 let created = Encoder::new(
                     device,
                     EncoderSettings {
@@ -650,10 +655,11 @@ impl Sink {
                         input,
                         output,
                         fps,
-                        bitrate: rec.quality.bitrate(output.0, output.1, fps),
+                        bitrate,
                         audio_tracks: rec.audio_tracks,
                         overlay: rec.overlay,
                         stretch_16_9: rec.stretch_16_9,
+                        options: rec.encoder,
                     },
                     shared.clock.clone(),
                     shared.encoder_ready.clone(),

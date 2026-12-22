@@ -89,6 +89,16 @@ pub fn volatile(_path: &Path) -> bool {
 /// recording.
 pub fn flash(_text: &str, _on: bool) {}
 
+pub fn set_start_with_windows(_enable: bool) -> Result<(), String> {
+    Ok(())
+}
+
+pub fn set_process_priority(_priority: crate::config::ProcessPriority) -> Result<(), String> {
+    Ok(())
+}
+
+pub fn replay_toast(_title: &str, _detail: &str, _is_error: bool, _corner: crate::config::ToastCorner, _duration_ms: u32) {}
+
 /// Shows `text` in a notification, on its own thread.
 pub fn notify(text: &str) {
     if cfg!(test) {

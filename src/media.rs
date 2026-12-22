@@ -237,13 +237,19 @@ impl<M: Muxer> Outputs<M> {
 
     /// Keeps the last `seconds` of encoded video and audio in memory, or stops doing so.
     pub fn set_replay(&mut self, seconds: Option<u32>) {
+        self.set_replay_with_limit(seconds, None);
+    }
+
+    /// Keeps the last `seconds` of encoded video and audio in memory, capped at `max_bytes`
+    /// when provided (dropping oldest whole keyframe intervals first).
+    pub fn set_replay_with_limit(&mut self, seconds: Option<u32>, max_bytes: Option<usize>) {
         // Turned on while the encoder already runs (a recording is on): it starts at a keyframe,
         // asked for now. Otherwise it waited for the next one the encoder made by itself, which
         // may never come, and Save Replay found it empty.
         if seconds.is_some() && self.replay.is_none() && self.video_format.is_some() {
             self.keyframe_wanted = true;
         }
-        self.replay = seconds.map(|s| Ring::new(s as i64 * TICKS_PER_SECOND));
+        self.replay = seconds.map(|s| Ring::new_with_limit(s as i64 * TICKS_PER_SECOND, max_bytes.unwrap_or(0)));
     }
 
     /// A copy of the replay buffer, to be saved.
@@ -450,6 +456,10 @@ fn kept_in(error: String, path: &Path) -> String {
 struct Ring {
     /// 100 ns units.
     length: i64,
+    /// Optional memory cap in bytes (`0` = unlimited).
+    max_bytes: usize,
+    /// Current total encoded payload bytes held across `video` and `audio`.
+    bytes: usize,
     video: VecDeque<Packet>,
     audio: VecDeque<Packet>,
     /// A keyframe was asked for and has not come yet.
@@ -457,14 +467,19 @@ struct Ring {
 }
 
 impl Ring {
+    #[cfg(test)]
     fn new(length: i64) -> Self {
-        Self { length, video: VecDeque::new(), audio: VecDeque::new(), asked: false }
+        Self::new_with_limit(length, 0)
+    }
+
+    fn new_with_limit(length: i64, max_bytes: usize) -> Self {
+        Self { length, max_bytes, bytes: 0, video: VecDeque::new(), audio: VecDeque::new(), asked: false }
     }
 
     /// Keeps `packet`; true if a keyframe should be asked for. Old video goes only a whole
     /// keyframe interval at a time, so an encoder that makes keyframes further apart than it was
     /// told (or none after the first) would have it keep everything: once it holds twice its
-    /// length, a keyframe is asked for.
+    /// length (or exceeds `max_bytes` without a newer keyframe), a keyframe is asked for.
     fn push_video(&mut self, packet: Packet) -> bool {
         if self.video.is_empty() && !packet.key {
             return false;
@@ -473,23 +488,39 @@ impl Ring {
         if packet.key {
             self.asked = false;
         }
+        self.bytes = self.bytes.saturating_add(packet.data.len());
         self.video.push_back(packet);
         // Drop whole keyframe intervals while the next keyframe still covers `length`.
         while let Some(next) = self.video.iter().skip(1).position(|p| p.key).map(|i| i + 1)
             && self.video[next].time <= oldest_needed
         {
-            self.video.drain(..next);
+            for dropped in self.video.drain(..next) {
+                self.bytes = self.bytes.saturating_sub(dropped.data.len());
+            }
         }
         self.trim_audio();
+        // Enforce RAM cap by dropping oldest whole keyframe intervals.
+        if self.max_bytes > 0 {
+            while self.bytes > self.max_bytes
+                && let Some(next) = self.video.iter().skip(1).position(|p| p.key).map(|i| i + 1)
+            {
+                for dropped in self.video.drain(..next) {
+                    self.bytes = self.bytes.saturating_sub(dropped.data.len());
+                }
+                self.trim_audio();
+            }
+        }
         // With a later keyframe, the old video goes once that one is old enough.
         let too_long = self.video.front().is_some_and(|first| first.time < oldest_needed - self.length)
             && !self.video.iter().skip(1).any(|p| p.key);
-        let ask = too_long && !self.asked;
+        let over_ram = self.max_bytes > 0 && self.bytes > self.max_bytes && !self.video.iter().skip(1).any(|p| p.key);
+        let ask = (too_long || over_ram) && !self.asked;
         self.asked |= ask;
         ask
     }
 
     fn push_audio(&mut self, packet: Packet) {
+        self.bytes = self.bytes.saturating_add(packet.data.len());
         self.audio.push_back(packet);
         self.trim_audio();
     }
@@ -502,7 +533,9 @@ impl Ring {
             (None, None) => return,
         };
         while self.audio.front().is_some_and(|p| p.time < start) {
-            self.audio.pop_front();
+            if let Some(dropped) = self.audio.pop_front() {
+                self.bytes = self.bytes.saturating_sub(dropped.data.len());
+            }
         }
     }
 }

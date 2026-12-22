@@ -17,10 +17,14 @@ name: Release build
 on:
   workflow_dispatch:
     inputs:
+      windows_only:
+        description: Build only Windows executable (skip Linux Flatpak, SBOM, MSI and signing to save Actions minutes)
+        type: boolean
+        default: true
       sign:
         description: Sign the Windows files through SignPath
         type: boolean
-        default: true
+        default: false
 
 permissions:
   contents: read
@@ -51,8 +55,19 @@ jobs:
       - name: No Visual C++ runtime needed
         shell: pwsh
         run: installer/check-runtime.ps1
+      - name: Upload Windows executable (windows_only)
+        if: inputs.windows_only
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: obs-lite-windows-x64
+          path: |
+            target/release/obs-lite.exe
+            LICENSE
+          if-no-files-found: error
+          retention-days: 14
       # Keep version and hash in sync with ci.yml.
       - name: Install cargo-about
+        if: ${{ !inputs.windows_only }}
         shell: bash
         run: |
           # Relative paths: GNU tar reads "D:..." as a remote host. GitHub sometimes refuses the
@@ -63,15 +78,18 @@ jobs:
           tar xzf cargo-about.tar.gz
           echo "$RUNNER_TEMP/cargo-about-0.9.2-x86_64-pc-windows-msvc" >> "$GITHUB_PATH"
       - name: Third-party licenses
+        if: ${{ !inputs.windows_only }}
         run: cargo about generate --locked --fail about.hbs -o THIRD-PARTY-LICENSES.html
       # Keep the version in sync with ci.yml.
       - name: Install WiX
+        if: ${{ !inputs.windows_only }}
         run: |
           dotnet tool install --global wix --version 6.0.2
           wix extension add --global WixToolset.UI.wixext/6.0.2
       # The executable and an MSI with that same executable, both unsigned: SignPath signs the
       # executable, the copy inside the MSI and the MSI in one request.
       - name: Package
+        if: ${{ !inputs.windows_only }}
         shell: pwsh
         run: |
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
@@ -84,12 +102,14 @@ jobs:
           }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: unsigned
+        if: ${{ !inputs.windows_only }}
         with:
           name: windows-unsigned
           path: unsigned/
           if-no-files-found: error
           retention-days: 1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !inputs.windows_only }}
         with:
           name: windows-licenses
           path: |
@@ -107,7 +127,7 @@ jobs:
     needs: windows
     # Only against mistakes: the signpath environment (main only) and SignPath's own branch and
     # workflow checks are what stop a run from another branch.
-    if: github.ref == 'refs/heads/main' && inputs.sign
+    if: github.ref == 'refs/heads/main' && inputs.sign && !inputs.windows_only
     runs-on: ubuntu-latest
     timeout-minutes: 135
     environment: signpath
@@ -139,7 +159,7 @@ jobs:
   package:
     needs: [windows, sign]
     if: >-
-      ${{ !cancelled() && needs.windows.result == 'success' && (needs.sign.result == 'success' ||
+      ${{ !cancelled() && !inputs.windows_only && needs.windows.result == 'success' && (needs.sign.result == 'success' ||
       (!inputs.sign && github.ref == 'refs/heads/main')) }}
     runs-on: windows-latest
     timeout-minutes: 15
@@ -196,6 +216,7 @@ jobs:
           if-no-files-found: error
 
   flatpak:
+    if: ${{ !inputs.windows_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -241,6 +262,7 @@ jobs:
   # The crates compiled into each build, with versions, licenses and hashes, for users and
   # scanners that check a program's dependencies against advisories.
   sbom:
+    if: ${{ !inputs.windows_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -270,7 +292,7 @@ jobs:
     needs: [package, flatpak, sbom]
     # By result: with sign unticked the skipped sign job would skip this one too.
     if: >-
-      ${{ !cancelled() && needs.package.result == 'success' && needs.flatpak.result == 'success' &&
+      ${{ !cancelled() && !inputs.windows_only && needs.package.result == 'success' && needs.flatpak.result == 'success' &&
       needs.sbom.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10

@@ -4,6 +4,7 @@ mod i18n;
 
 mod app;
 mod audio;
+mod bg;
 mod camera;
 mod capture;
 mod config;
@@ -54,6 +55,7 @@ fn main() -> eframe::Result {
     if !platform::sys::single_instance(config::path()) {
         return Ok(());
     }
+    let start_minimized = args.iter().any(|a| a == "--minimized");
     let config = config::Config::load();
     let place = config.window.filter(|w| w.size.iter().all(|s| s.is_finite() && *s > 0.0));
     let icon = eframe::egui::IconData { rgba: ICON_RGBA.to_vec(), width: 64, height: 64 };
@@ -64,13 +66,14 @@ fn main() -> eframe::Result {
         .with_icon(icon)
         .with_inner_size(place.map_or([1180.0, 800.0], |w| w.size))
         .with_min_inner_size([900.0, 620.0])
-        .with_maximized(place.is_some_and(|w| w.maximized));
+        .with_visible(!start_minimized)
+        .with_maximized(!start_minimized && place.is_some_and(|w| w.maximized));
     // The desktop matches the window to the registered app by this id; GNOME only lets the
     // focused app ask for permissions (camera access).
     #[cfg(target_os = "linux")]
     let viewport = viewport.with_app_id(platform::APP_ID);
     let options = eframe::NativeOptions { viewport, ..Default::default() };
-    let result = eframe::run_native("obs-lite", options, Box::new(|cc| Ok(Box::new(app::App::new(cc, config)))));
+    let result = eframe::run_native("obs-lite", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, config, start_minimized)))));
     // After the window and everything in it are gone, the installer can replace this copy.
     #[cfg(windows)]
     update::run_pending_install();
@@ -138,6 +141,7 @@ fn selftest(args: &[String]) -> Result<(), String> {
                 overlay: webcam.then_some(camera::Place::default()),
                 // Its pictures come from the thread below.
                 camera: None,
+                encoder: capture::EncoderOptions::default(),
             }),
         },
         None,

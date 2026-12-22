@@ -20,7 +20,8 @@ use windows::Win32::Graphics::Direct3D11::{
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_NV12, DXGI_RATIONAL, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIDevice, IDXGIFactory1};
 use windows::Win32::Media::MediaFoundation::{
-    CODECAPI_AVEncCommonMeanBitRate, CODECAPI_AVEncCommonRateControlMode, CODECAPI_AVEncMPVDefaultBPictureCount,
+    CODECAPI_AVEncCommonMeanBitRate, CODECAPI_AVEncCommonQuality, CODECAPI_AVEncCommonQualityVsSpeed,
+    CODECAPI_AVEncCommonRateControlMode, CODECAPI_AVEncMPVDefaultBPictureCount,
     CODECAPI_AVEncMPVGOPSize,
     CODECAPI_AVEncVideoForceKeyFrame, CODECAPI_AVLowLatencyMode, ICodecAPI, IMF2DBuffer, IMFActivate,
     IMFDXGIDeviceManager, IMFMediaEventGenerator, IMFMediaType, IMFSample, IMFTransform,
@@ -39,15 +40,44 @@ use windows::Win32::Media::MediaFoundation::{
     MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO, MF_VERSION, MFSTARTUP_FULL, MFShutdown, MFStartup, MFTEnum2,
     MFTEnumEx,
     MFVideoFormat_H264, MFVideoFormat_NV12, MFVideoInterlace_Progressive,
-    MFVideoPrimaries_BT709, MFVideoTransFunc_709, MFVideoTransferMatrix_BT709, eAVEncCommonRateControlMode_UnconstrainedVBR, eAVEncH264VProfile_High,
+    MFVideoPrimaries_BT709, MFVideoTransFunc_709, MFVideoTransferMatrix_BT709,
+    eAVEncCommonRateControlMode_CBR, eAVEncCommonRateControlMode_Quality, eAVEncCommonRateControlMode_UnconstrainedVBR,
+    eAVEncH264VProfile_High,
 };
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Variant::VARIANT;
 use windows::core::{GUID, Interface, Result};
 
 use super::nv12::{Planes, Shaders};
+use crate::capture::EncoderOptions;
+use crate::config::{EncoderPreference, EncoderPreset, RateControl};
 use crate::fmp4::Format;
 use crate::media::{Packet, TICKS_PER_SECOND};
+
+/// Appends a diagnostic line to `encoder.log` next to `settings.json` when `enabled` is true.
+pub fn diag_log(enabled: bool, msg: &str) {
+    if !enabled {
+        return;
+    }
+    let Some(settings) = crate::config::path() else { return };
+    let path = settings.with_file_name("encoder.log");
+    let [y, mo, d, h, mi, s] = super::sys::local_time();
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        use std::io::Write;
+        let _ = writeln!(file, "[{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02}] {msg}");
+    }
+}
+
+fn matches_preference(name: &str, pref: EncoderPreference) -> bool {
+    let lower = name.to_ascii_lowercase();
+    match pref {
+        EncoderPreference::Auto => true,
+        EncoderPreference::IntelQsv => lower.contains("intel") || lower.contains("quick sync") || lower.contains("qsv"),
+        EncoderPreference::Nvenc => lower.contains("nvidia") || lower.contains("nvenc"),
+        EncoderPreference::AmdAmf => lower.contains("amd") || lower.contains("amf") || lower.contains("radeon") || lower.contains("vce"),
+        EncoderPreference::Software => false,
+    }
+}
 
 pub const AUDIO_RATE: u32 = 48_000;
 const AUDIO_CHANNELS: u32 = 2;
@@ -359,18 +389,47 @@ impl Drop for Activated {
 }
 
 impl H264 {
-    pub fn new(device: &ID3D11Device, size: (u32, u32), fps: u32, bitrate: u32) -> std::result::Result<Self, String> {
-        let hardware = unsafe { hardware_encoders(device) }.unwrap_or_default();
+    pub fn new(device: &ID3D11Device, size: (u32, u32), fps: u32, bitrate: u32, opts: EncoderOptions) -> std::result::Result<Self, String> {
+        let hardware = if opts.preference == EncoderPreference::Software {
+            Vec::new()
+        } else {
+            unsafe { hardware_encoders(device) }.unwrap_or_default()
+        };
         let software = unsafe { software_encoders() }.map_err(|e| e.to_string())?;
+        // Prioritize preferred hardware vendor when selected, falling back to other hardware then software.
+        let mut preferred_hw = Vec::new();
+        let mut other_hw = Vec::new();
+        for a in hardware {
+            let name = string_attribute(&a, &MFT_FRIENDLY_NAME_Attribute).unwrap_or_default();
+            if opts.preference != EncoderPreference::Auto && matches_preference(&name, opts.preference) {
+                preferred_hw.push((a, true));
+            } else {
+                other_hw.push((a, true));
+            }
+        }
+        if !matches!(opts.preference, EncoderPreference::Auto | EncoderPreference::Software) && preferred_hw.is_empty() {
+            diag_log(opts.log_enabled, &format!("Preferred encoder {:?} not found; falling back to auto", opts.preference));
+        }
         let mut last_error = "no H.264 encoder".to_owned();
-        let candidates = hardware.into_iter().map(|a| (a, true)).chain(software.into_iter().map(|a| (a, false)));
-        for (activate, hardware) in candidates {
-            match unsafe { Self::open(device, &activate, hardware, size, fps, bitrate) } {
-                Ok(encoder) => return Ok(encoder),
+        let candidates = preferred_hw.into_iter().chain(other_hw).chain(software.into_iter().map(|a| (a, false)));
+        for (activate, is_hw) in candidates {
+            let cand_name = string_attribute(&activate, &MFT_FRIENDLY_NAME_Attribute).unwrap_or_else(|| "H.264 (software)".to_owned());
+            match unsafe { Self::open(device, &activate, is_hw, size, fps, bitrate, opts) } {
+                Ok(encoder) => {
+                    diag_log(
+                        opts.log_enabled,
+                        &format!(
+                            "Opened encoder '{}' (hw={is_hw}, {}x{}@{}fps, {} kbps, rc={:?}, gop={}s, preset={:?})",
+                            encoder.name, size.0, size.1, fps, bitrate / 1000, opts.rate_control, opts.keyframe_interval_secs, opts.preset
+                        ),
+                    );
+                    return Ok(encoder);
+                }
                 Err(e) => {
+                    diag_log(opts.log_enabled, &format!("Failed encoder '{cand_name}' (hw={is_hw}): {e}"));
                     // The list may be out of date (a new graphics driver): the next recording
                     // lists them again.
-                    if hardware {
+                    if is_hw {
                         *LISTED.lock().unwrap() = None;
                     }
                     last_error = e.to_string();
@@ -387,6 +446,7 @@ impl H264 {
         size: (u32, u32),
         fps: u32,
         bitrate: u32,
+        opts: EncoderOptions,
     ) -> Result<Self> {
         unsafe {
             let name = string_attribute(activate, &MFT_FRIENDLY_NAME_Attribute).unwrap_or_else(|| "H.264 (software)".to_owned());
@@ -409,20 +469,39 @@ impl H264 {
             // Not every encoder supports every setting; what it rejects keeps its default.
             let codec = mft.cast::<ICodecAPI>().ok();
             if let Some(codec) = &codec {
-                let set = |key: &GUID, value: u32| codec.SetValue(key, &VARIANT::from(value));
-                let _ = set(&CODECAPI_AVEncCommonRateControlMode, eAVEncCommonRateControlMode_UnconstrainedVBR.0 as u32);
-                let _ = set(&CODECAPI_AVEncCommonMeanBitRate, bitrate);
-                // A keyframe every 2 s: where a replay or a new recording can start.
-                let _ = set(&CODECAPI_AVEncMPVGOPSize, fps * 2);
+                let set = |key: &GUID, label: &str, value: u32| {
+                    if let Err(e) = codec.SetValue(key, &VARIANT::from(value)) {
+                        diag_log(opts.log_enabled, &format!("'{name}' rejected {label}={value}: {e}"));
+                    }
+                };
+                let rc_mode = match opts.rate_control {
+                    RateControl::Vbr => eAVEncCommonRateControlMode_UnconstrainedVBR.0 as u32,
+                    RateControl::Cbr => eAVEncCommonRateControlMode_CBR.0 as u32,
+                    RateControl::Cqp => eAVEncCommonRateControlMode_Quality.0 as u32,
+                };
+                set(&CODECAPI_AVEncCommonRateControlMode, "RateControlMode", rc_mode);
+                if opts.rate_control == RateControl::Cqp {
+                    set(&CODECAPI_AVEncCommonQuality, "Quality", 75);
+                } else {
+                    set(&CODECAPI_AVEncCommonMeanBitRate, "MeanBitRate", bitrate);
+                }
+                let gop_secs = opts.keyframe_interval_secs.clamp(1, 10);
+                set(&CODECAPI_AVEncMPVGOPSize, "GOPSize", fps * gop_secs);
                 // Low latency encodes one frame at a time: Quick Sync on Intel UHD graphics then
                 // takes only about 68 frames a second, so above 60 it is left off.
-                if fps <= 60 {
-                    let _ = codec.SetValue(&CODECAPI_AVLowLatencyMode, &VARIANT::from(true));
+                let (low_latency, quality_vs_speed) = match opts.preset {
+                    EncoderPreset::LowLatency => (fps <= 60, 0u32),
+                    EncoderPreset::Balanced => (false, 50u32),
+                    EncoderPreset::Quality => (false, 100u32),
+                };
+                if let Err(e) = codec.SetValue(&CODECAPI_AVLowLatencyMode, &VARIANT::from(low_latency)) {
+                    diag_log(opts.log_enabled, &format!("'{name}' rejected LowLatencyMode={low_latency}: {e}"));
                 }
+                set(&CODECAPI_AVEncCommonQualityVsSpeed, "QualityVsSpeed", quality_vs_speed);
                 // Frames come out in the order they are shown: the MP4 writer gives them no
                 // separate decoding times. Low latency already means this for most encoders, and
                 // without it this keeps them in order (checked at 120 fps on Quick Sync).
-                let _ = set(&CODECAPI_AVEncMPVDefaultBPictureCount, 0);
+                set(&CODECAPI_AVEncMPVDefaultBPictureCount, "DefaultBPictureCount", 0);
             }
 
             let output = MFCreateMediaType()?;
@@ -1007,17 +1086,19 @@ fn to_packet(sample: &IMFSample, copy: impl FnOnce(&[u8]) -> Arc<[u8]>) -> Resul
 
 // ------------------------------------------------------------------ AAC
 
+#[cfg(test)]
 pub const AAC_BITRATE: u32 = 192_000;
 
-/// The Windows AAC encoder: 48 kHz stereo 16-bit PCM in, `AAC_BITRATE` AAC-LC out.
+/// The Windows AAC encoder: 48 kHz stereo 16-bit PCM in, AAC-LC out.
 pub struct Aac {
     mft: IMFTransform,
     frames: u64,
+    pub bitrate: u32,
     _activated: Activated,
 }
 
 impl Aac {
-    pub fn new() -> Result<Self> {
+    pub fn new(requested_bitrate: u32, log_enabled: bool) -> Result<Self> {
         unsafe {
             let input = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Audio, guidSubtype: MFAudioFormat_PCM };
             let output = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Audio, guidSubtype: MFAudioFormat_AAC };
@@ -1039,17 +1120,44 @@ impl Aac {
                 t.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, AUDIO_CHANNELS)?;
                 Ok(t)
             };
-            let aac = audio(&MFAudioFormat_AAC)?;
-            aac.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, AAC_BITRATE / 8)?;
-            aac.SetUINT32(&MF_MT_AAC_PAYLOAD_TYPE, 0)?;
-            mft.SetOutputType(0, &aac, 0)?;
+            // Microsoft's built-in AAC encoder accepts up to 192 kbps on most Windows builds;
+            // fall back cleanly if a higher requested bitrate is rejected.
+            let mut candidates = vec![requested_bitrate];
+            for fb in [192_000, 160_000, 128_000] {
+                if !candidates.contains(&fb) && fb < requested_bitrate {
+                    candidates.push(fb);
+                }
+            }
+            let mut chosen = None;
+            let mut last_err = None;
+            for bps in candidates {
+                let aac = audio(&MFAudioFormat_AAC)?;
+                aac.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, bps / 8)?;
+                aac.SetUINT32(&MF_MT_AAC_PAYLOAD_TYPE, 0)?;
+                match mft.SetOutputType(0, &aac, 0) {
+                    Ok(()) => {
+                        if bps != requested_bitrate {
+                            diag_log(
+                                log_enabled,
+                                &format!("AAC encoder rejected {} kbps; fell back to {} kbps", requested_bitrate / 1000, bps / 1000),
+                            );
+                        } else {
+                            diag_log(log_enabled, &format!("AAC encoder configured at {} kbps", bps / 1000));
+                        }
+                        chosen = Some(bps);
+                        break;
+                    }
+                    Err(e) => last_err = Some(e),
+                }
+            }
+            let bitrate = chosen.ok_or_else(|| last_err.unwrap_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_FAIL)))?;
             let pcm = audio(&MFAudioFormat_PCM)?;
             pcm.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, AUDIO_CHANNELS * 2)?;
             pcm.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, AUDIO_RATE * AUDIO_CHANNELS * 2)?;
             mft.SetInputType(0, &pcm, 0)?;
             mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
             mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
-            Ok(Self { mft, frames: 0, _activated: activated })
+            Ok(Self { mft, frames: 0, bitrate, _activated: activated })
         }
     }
 
@@ -1172,7 +1280,7 @@ mod tests {
             let media = Media::start().unwrap();
             let Some((device, _, converter)) = gpu(SIZE) else { return };
             let activate = software_encoders().unwrap().into_iter().next().expect("no software H.264 encoder");
-            let h264 = H264::open(&device, &activate, false, SIZE, 30, 1_000_000).unwrap();
+            let h264 = H264::open(&device, &activate, false, SIZE, 30, 1_000_000, EncoderOptions::default()).unwrap();
             let packets = encode(&h264, &converter, FRAMES, 30);
             assert_eq!(packets.len(), FRAMES as usize);
             assert!(packets[0].key);
@@ -1248,8 +1356,8 @@ mod tests {
                     eprintln!("skipped, no hardware H.264 encoder");
                     return;
                 };
-                let h264 = H264::open(&device, &activate, true, SIZE, 60, 12_000_000).unwrap();
-                let aac = Aac::new().unwrap();
+                let h264 = H264::open(&device, &activate, true, SIZE, 60, 12_000_000, EncoderOptions::default()).unwrap();
+                let aac = Aac::new(AAC_BITRATE, false).unwrap();
                 assert_eq!(encode(&h264, &converter, 30, 60).len(), 30);
                 drop((h264, aac, converter, activate, device));
                 used.push(gpu_memory(&probe));
@@ -1334,11 +1442,11 @@ mod tests {
             let media = Media::start().unwrap();
             let Some((device, _, converter)) = gpu(SIZE) else { return };
             let activate = software_encoders().unwrap().into_iter().next().expect("no software H.264 encoder");
-            let h264 = H264::open(&device, &activate, false, SIZE, 30, 1_000_000).unwrap();
+            let h264 = H264::open(&device, &activate, false, SIZE, 30, 1_000_000, EncoderOptions::default()).unwrap();
             let video = encode(&h264, &converter, FRAMES, 30);
             let format = h264.format().unwrap();
             // 3 s of 16-bit stereo silence.
-            let mut aac = Aac::new().unwrap();
+            let mut aac = Aac::new(AAC_BITRATE, false).unwrap();
             let mut audio = aac.encode(&vec![0; AUDIO_RATE as usize * 4 * 3]).unwrap();
             audio.extend(aac.drain().unwrap());
 

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::camera::{CameraShared, Place};
-use crate::config::{Quality, Region, Resolution};
+use crate::config::{EncoderPreference, EncoderPreset, Quality, RateControl, Region, Resolution};
 use crate::i18n::tr;
 
 pub use crate::platform::capture::{Session, app_running, list_audio_apps, list_sources};
@@ -93,6 +93,33 @@ pub struct AudioApp {
     pub title: String,
 }
 
+/// Advanced encoder tuning options passed through to the platform encoder.
+#[derive(Clone, Copy, Debug)]
+pub struct EncoderOptions {
+    pub preference: EncoderPreference,
+    /// Custom video bitrate in Kbps (`0` = automatic from `Quality`).
+    pub video_bitrate_kbps: u32,
+    pub rate_control: RateControl,
+    pub keyframe_interval_secs: u32,
+    pub preset: EncoderPreset,
+    pub audio_bitrate_kbps: u32,
+    pub log_enabled: bool,
+}
+
+impl Default for EncoderOptions {
+    fn default() -> Self {
+        Self {
+            preference: EncoderPreference::Auto,
+            video_bitrate_kbps: 0,
+            rate_control: RateControl::Vbr,
+            keyframe_interval_secs: 2,
+            preset: EncoderPreset::LowLatency,
+            audio_bitrate_kbps: 192,
+            log_enabled: false,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct RecordConfig {
     pub quality: Quality,
@@ -108,6 +135,9 @@ pub struct RecordConfig {
     /// The camera whose picture goes there: its newest picture is handed to the encoder as soon
     /// as it is made (see `camera::first_overlay`).
     pub camera: Option<Arc<CameraShared>>,
+    /// Advanced encoder settings (Windows Media Foundation consumes all fields).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub encoder: EncoderOptions,
 }
 
 pub struct PreviewFrame {

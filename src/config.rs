@@ -315,6 +315,148 @@ pub struct WindowPlace {
 /// and a field added to a saved struct without a default of its own (`Region`, `WindowPlace`,
 /// `camera::Place`, `camera::SavedCamera`) is an `Option` or `#[serde(default)]`: otherwise
 /// an older file loses the whole value.
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub enum ToastCorner {
+    TopLeft,
+    #[default]
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+impl ToastCorner {
+    pub const ALL: [Self; 4] = [Self::TopLeft, Self::TopRight, Self::BottomLeft, Self::BottomRight];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::TopLeft => tr!("Arriba izquierda", "Top Left"),
+            Self::TopRight => tr!("Arriba derecha", "Top Right"),
+            Self::BottomLeft => tr!("Abajo izquierda", "Bottom Left"),
+            Self::BottomRight => tr!("Abajo derecha", "Bottom Right"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub enum BackgroundMode {
+    #[default]
+    Fill,
+    Fit,
+    Stretch,
+}
+
+impl BackgroundMode {
+    pub const ALL: [Self; 3] = [Self::Fill, Self::Fit, Self::Stretch];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Fill => tr!("Rellenar (Cover)", "Fill (Cover)"),
+            Self::Fit => tr!("Ajustar (Fit)", "Fit"),
+            Self::Stretch => tr!("Estirar (Stretch)", "Stretch"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub enum EncoderPreference {
+    #[default]
+    Auto,
+    IntelQsv,
+    Nvenc,
+    AmdAmf,
+    Software,
+}
+
+impl EncoderPreference {
+    pub const ALL: [Self; 5] = [Self::Auto, Self::IntelQsv, Self::Nvenc, Self::AmdAmf, Self::Software];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => tr!("Automático", "Auto"),
+            Self::IntelQsv => "Intel QuickSync",
+            Self::Nvenc => "NVIDIA NVENC",
+            Self::AmdAmf => "AMD AMF",
+            Self::Software => tr!("Software (CPU)", "Software (CPU)"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub enum RateControl {
+    #[default]
+    Vbr,
+    Cbr,
+    Cqp,
+}
+
+impl RateControl {
+    pub const ALL: [Self; 3] = [Self::Vbr, Self::Cbr, Self::Cqp];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Vbr => "VBR",
+            Self::Cbr => "CBR",
+            Self::Cqp => "CQP (Quality)",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub enum EncoderPreset {
+    #[default]
+    LowLatency,
+    Balanced,
+    Quality,
+}
+
+impl EncoderPreset {
+    pub const ALL: [Self; 3] = [Self::LowLatency, Self::Balanced, Self::Quality];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::LowLatency => tr!("Baja latencia", "Low Latency"),
+            Self::Balanced => tr!("Equilibrado", "Balanced"),
+            Self::Quality => tr!("Calidad", "Quality"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub enum ProcessPriority {
+    #[default]
+    Normal,
+    AboveNormal,
+    High,
+}
+
+impl ProcessPriority {
+    pub const ALL: [Self; 3] = [Self::Normal, Self::AboveNormal, Self::High];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Normal => tr!("Normal", "Normal"),
+            Self::AboveNormal => tr!("Por encima de lo normal", "Above Normal"),
+            Self::High => tr!("Alta", "High"),
+        }
+    }
+}
+
+pub const AUDIO_BITRATES_KBPS: [u32; 5] = [128, 160, 192, 256, 320];
+
+pub fn sanitize_replay_prefix(prefix: &str) -> String {
+    let cleaned: String = prefix
+        .chars()
+        .filter(|c| !matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() { "Replay_".to_owned() } else { trimmed.to_owned() }
+}
+
+pub fn estimate_replay_ram_mb(video_bps: u32, audio_bps: u32, seconds: u32) -> f64 {
+    (u64::from(video_bps) + u64::from(audio_bps)) as f64 / 8.0 * f64::from(seconds) / (1024.0 * 1024.0)
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -371,6 +513,46 @@ pub struct Config {
     pub hotkeys: Hotkeys,
     /// Seconds the replay buffer keeps.
     pub replay_seconds: u32,
+    /// Maximum RAM budget for the replay buffer in megabytes.
+    pub replay_max_ram_mb: u32,
+    /// Separate output folder for saved replays; `None` uses `output_dir`.
+    pub replay_dir: Option<PathBuf>,
+    /// Filename prefix for saved replays (e.g. `Replay_`).
+    pub replay_prefix: String,
+    /// Show the lightweight Win32 GDI toast when a replay is saved or fails.
+    pub replay_toast_enabled: bool,
+    /// Screen corner where the replay toast appears.
+    pub replay_toast_corner: ToastCorner,
+    /// Auto-hide time for the replay toast, in milliseconds.
+    pub replay_toast_duration_ms: u32,
+    /// Launch Obs Lite minimized to the tray when Windows starts.
+    pub start_with_windows: bool,
+    /// Automatically start the replay buffer after launch.
+    pub auto_start_replay: bool,
+    /// Optional custom background image path for the main UI.
+    pub background_image: Option<PathBuf>,
+    /// Dark overlay opacity over the custom background image (0.0 ..= 1.0).
+    pub background_dim: f32,
+    /// Scaling mode for the custom background image.
+    pub background_mode: BackgroundMode,
+    /// Preferred H.264 encoder backend (Windows Media Foundation).
+    pub encoder_preference: EncoderPreference,
+    /// Custom video bitrate in Kbps; 0 uses the automatic Quality preset bitrate.
+    pub video_bitrate_kbps: u32,
+    /// Rate control mode for the H.264 encoder.
+    pub rate_control: RateControl,
+    /// Keyframe (GOP) interval in seconds.
+    pub keyframe_interval_secs: u32,
+    /// Encoder latency / speed vs quality preset.
+    pub encoder_preset: EncoderPreset,
+    /// Audio encoder bitrate in kbps (128 / 160 / 192 / 256 / 320).
+    pub audio_bitrate_kbps: u32,
+    /// OS process scheduling priority.
+    pub process_priority: ProcessPriority,
+    /// Disable preview readbacks while minimized or hidden in tray.
+    pub auto_disable_preview_in_tray: bool,
+    /// Write encoder diagnostics and errors to `encoder.log`.
+    pub encoder_log: bool,
     /// Saved when Obs Lite closes, so the window opens again where it was.
     pub window: Option<WindowPlace>,
     /// The recordings started and not known to be finished, the newest last: repaired at start-up in
@@ -424,6 +606,26 @@ impl Default for Config {
             camera: None,
             hotkeys: Hotkeys::default(),
             replay_seconds: 20,
+            replay_max_ram_mb: 512,
+            replay_dir: None,
+            replay_prefix: "Replay_".to_owned(),
+            replay_toast_enabled: true,
+            replay_toast_corner: ToastCorner::TopRight,
+            replay_toast_duration_ms: 2500,
+            start_with_windows: false,
+            auto_start_replay: false,
+            background_image: None,
+            background_dim: 0.72,
+            background_mode: BackgroundMode::Fill,
+            encoder_preference: EncoderPreference::Auto,
+            video_bitrate_kbps: 0,
+            rate_control: RateControl::Vbr,
+            keyframe_interval_secs: 2,
+            encoder_preset: EncoderPreset::LowLatency,
+            audio_bitrate_kbps: 192,
+            process_priority: ProcessPriority::Normal,
+            auto_disable_preview_in_tray: true,
+            encoder_log: false,
             window: None,
             unfinished: Vec::new(),
             last_recording: None,
@@ -531,7 +733,24 @@ impl Config {
     /// the memory, and a relative folder would put recordings wherever obs-lite was started from.
     fn within_range(mut self) -> Self {
         self.hotkeys.move_seconds_up();
-        self.replay_seconds = self.replay_seconds.clamp(5, 600);
+        self.replay_seconds = self.replay_seconds.clamp(10, 900);
+        self.replay_max_ram_mb = self.replay_max_ram_mb.clamp(64, 8192);
+        self.replay_prefix = sanitize_replay_prefix(&self.replay_prefix);
+        self.replay_toast_duration_ms = self.replay_toast_duration_ms.clamp(500, 10_000);
+        if self.replay_dir.as_ref().is_some_and(|p| !p.is_absolute()) {
+            self.replay_dir = None;
+        }
+        self.background_dim = if self.background_dim.is_finite() { self.background_dim.clamp(0.0, 1.0) } else { 0.72 };
+        if self.background_image.as_ref().is_some_and(|p| !p.is_absolute()) {
+            self.background_image = None;
+        }
+        if self.video_bitrate_kbps != 0 {
+            self.video_bitrate_kbps = self.video_bitrate_kbps.clamp(500, 100_000);
+        }
+        self.keyframe_interval_secs = self.keyframe_interval_secs.clamp(1, 10);
+        if !AUDIO_BITRATES_KBPS.contains(&self.audio_bitrate_kbps) {
+            self.audio_bitrate_kbps = 192;
+        }
         self.fps = self.fps.clamp(1, 240);
         self.preview_fps = self.preview_fps.clamp(1, 30);
         for volume in [&mut self.system_volume, &mut self.mic_volume, &mut self.app_volume] {
@@ -541,6 +760,21 @@ impl Config {
             self.output_dir = Self::default().output_dir;
         }
         self
+    }
+
+    pub fn reset_advanced(&mut self) {
+        let d = Self::default();
+        self.encoder_preference = d.encoder_preference;
+        self.video_bitrate_kbps = d.video_bitrate_kbps;
+        self.rate_control = d.rate_control;
+        self.keyframe_interval_secs = d.keyframe_interval_secs;
+        self.encoder_preset = d.encoder_preset;
+        self.fps = d.fps;
+        self.resolution = d.resolution;
+        self.audio_bitrate_kbps = d.audio_bitrate_kbps;
+        self.process_priority = d.process_priority;
+        self.auto_disable_preview_in_tray = d.auto_disable_preview_in_tray;
+        self.encoder_log = d.encoder_log;
     }
 
     /// Editors such as Windows PowerShell save UTF-8 with a BOM, which serde_json rejects; and a
@@ -1121,9 +1355,9 @@ mod tests {
         let fine = load(serde_json::json!({"replay_seconds": 90, "fps": 30, "mic_volume": 0.5, "output_dir": absolute}).to_string());
         fs::remove_dir_all(&dir).unwrap();
         // A day of video in memory, and recordings wherever obs-lite was started from.
-        assert_eq!((wild.replay_seconds, wild.fps, wild.preview_fps, wild.mic_volume), (600, 1, 1, MAX_VOLUME));
+        assert_eq!((wild.replay_seconds, wild.fps, wild.preview_fps, wild.mic_volume), (900, 1, 1, MAX_VOLUME));
         assert_eq!(wild.output_dir, Config::default().output_dir);
-        assert_eq!((huge.replay_seconds, huge.fps, huge.preview_fps, huge.system_volume), (5, 240, 30, 0.0));
+        assert_eq!((huge.replay_seconds, huge.fps, huge.preview_fps, huge.system_volume), (10, 240, 30, 0.0));
         assert_eq!(huge.output_dir, Config::default().output_dir);
         assert_eq!((fine.replay_seconds, fine.fps, fine.mic_volume, fine.output_dir), (90, 30, 0.5, absolute));
     }

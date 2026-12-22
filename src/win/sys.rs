@@ -776,6 +776,349 @@ fn system_dir() -> Option<PathBuf> {
     dir.get(..len).filter(|d| !d.is_empty()).map(|d| PathBuf::from(OsString::from_wide(d)))
 }
 
+/// Adds or removes Obs Lite from `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` with `--minimized`.
+pub fn set_start_with_windows(enable: bool) -> Result<(), String> {
+    use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
+    use windows::Win32::System::Registry::{
+        HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW,
+    };
+    use windows::core::w;
+
+    let mut hkey = HKEY::default();
+    let opened = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run"), Some(0), KEY_SET_VALUE, &mut hkey) };
+    if let Err(e) = opened.ok() {
+        return Err(e.to_string());
+    }
+    let result = if enable {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let command = format!("\"{}\" --minimized", exe.display());
+        let wide: Vec<u16> = command.encode_utf16().chain(std::iter::once(0)).collect();
+        let bytes = unsafe { std::slice::from_raw_parts(wide.as_ptr().cast::<u8>(), wide.len() * 2) };
+        unsafe { RegSetValueExW(hkey, w!("ObsLite"), Some(0), REG_SZ, Some(bytes)) }.ok().map_err(|e| e.to_string())
+    } else {
+        let status = unsafe { RegDeleteValueW(hkey, w!("ObsLite")) };
+        if status == ERROR_FILE_NOT_FOUND {
+            Ok(())
+        } else {
+            status.ok().map_err(|e| e.to_string())
+        }
+    };
+    let _ = unsafe { RegCloseKey(hkey) };
+    result
+}
+
+/// Applies the requested Win32 process priority class.
+pub fn set_process_priority(priority: crate::config::ProcessPriority) -> Result<(), String> {
+    use windows::Win32::System::Threading::{
+        ABOVE_NORMAL_PRIORITY_CLASS, GetCurrentProcess, HIGH_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, SetPriorityClass,
+    };
+    let class = match priority {
+        crate::config::ProcessPriority::Normal => NORMAL_PRIORITY_CLASS,
+        crate::config::ProcessPriority::AboveNormal => ABOVE_NORMAL_PRIORITY_CLASS,
+        crate::config::ProcessPriority::High => HIGH_PRIORITY_CLASS,
+    };
+    unsafe { SetPriorityClass(GetCurrentProcess(), class) }.map_err(|e| e.to_string())
+}
+
+// ------------------------------------------------------------------ Reusable Win32 GDI Replay Toast
+
+const WM_APP_REPLAY_TOAST: u32 = 0x8000 + 42;
+const TOAST_TIMER_ID: usize = 1;
+
+struct ToastPayload {
+    title: Vec<u16>,
+    detail: Vec<u16>,
+    is_error: bool,
+    corner: crate::config::ToastCorner,
+    duration_ms: u32,
+}
+
+struct ToastWindow {
+    title: Vec<u16>,
+    detail: Vec<u16>,
+    title_font: windows::Win32::Graphics::Gdi::HFONT,
+    detail_font: windows::Win32::Graphics::Gdi::HFONT,
+    is_error: bool,
+    dpi: i32,
+}
+
+struct ToastHandle {
+    hwnd: isize,
+    pending: std::sync::Arc<std::sync::Mutex<Option<ToastPayload>>>,
+}
+
+static REPLAY_TOAST: std::sync::OnceLock<Option<ToastHandle>> = std::sync::OnceLock::new();
+static TOAST_STATE: std::sync::Mutex<Option<std::sync::Arc<std::sync::Mutex<Option<ToastPayload>>>>> = std::sync::Mutex::new(None);
+
+/// Shows or updates the single persistent pure Win32 GDI replay toast without stealing focus.
+pub fn replay_toast(title: &str, detail: &str, is_error: bool, corner: crate::config::ToastCorner, duration_ms: u32) {
+    if cfg!(test) {
+        return;
+    }
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+
+    let Some(handle) = REPLAY_TOAST.get_or_init(spawn_toast_thread).as_ref() else { return };
+    let payload = ToastPayload {
+        title: title.encode_utf16().collect(),
+        detail: detail.encode_utf16().collect(),
+        is_error,
+        corner,
+        duration_ms: duration_ms.clamp(500, 10_000),
+    };
+    *handle.pending.lock().unwrap_or_else(|e| e.into_inner()) = Some(payload);
+    let _ = unsafe { PostMessageW(Some(HWND(handle.hwnd as *mut _)), WM_APP_REPLAY_TOAST, WPARAM(0), LPARAM(0)) };
+}
+
+fn spawn_toast_thread() -> Option<ToastHandle> {
+    use std::sync::{Arc, Mutex, mpsc};
+    let pending: Arc<Mutex<Option<ToastPayload>>> = Arc::new(Mutex::new(None));
+    *TOAST_STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(pending.clone());
+    let (tx, rx) = mpsc::channel::<Option<isize>>();
+    let pending_thread = pending.clone();
+    std::thread::Builder::new()
+        .name("replay-toast".into())
+        .stack_size(128 * 1024)
+        .spawn(move || {
+            toast_thread_main(pending_thread, tx);
+        })
+        .ok()?;
+    let hwnd = rx.recv().ok()??;
+    Some(ToastHandle { hwnd, pending })
+}
+
+fn make_toast_font(height_px: i32, weight: i32) -> windows::Win32::Graphics::Gdi::HFONT {
+    use windows::Win32::Graphics::Gdi::{CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS};
+    use windows::core::w;
+    unsafe {
+        CreateFontW(
+            -height_px,
+            0,
+            0,
+            0,
+            weight,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS,
+            CLIP_DEFAULT_PRECIS,
+            CLEARTYPE_QUALITY,
+            0,
+            w!("Segoe UI"),
+        )
+    }
+}
+
+fn toast_thread_main(
+    pending: std::sync::Arc<std::sync::Mutex<Option<ToastPayload>>>,
+    ready: std::sync::mpsc::Sender<Option<isize>>,
+) {
+    use windows::Win32::Graphics::Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute};
+    use windows::Win32::Graphics::Gdi::{DeleteObject, FW_NORMAL, FW_SEMIBOLD};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DispatchMessageW, GWLP_USERDATA, GetMessageW, LWA_ALPHA, MSG, RegisterClassW, SetLayeredWindowAttributes,
+        SetWindowDisplayAffinity, SetWindowLongPtrW, WDA_EXCLUDEFROMCAPTURE, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+        WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    };
+    use windows::core::{PCWSTR, w};
+
+    let Ok(instance) = (unsafe { GetModuleHandleW(None) }) else {
+        let _ = ready.send(None);
+        return;
+    };
+    let class = w!("ObsLiteReplayToast");
+    let wc = WNDCLASSW {
+        lpfnWndProc: Some(toast_procedure),
+        hInstance: instance.into(),
+        lpszClassName: class,
+        ..Default::default()
+    };
+    unsafe { RegisterClassW(&wc) };
+
+    let ex_style = WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT;
+    let Ok(hwnd) = (unsafe { CreateWindowExW(ex_style, class, PCWSTR::null(), WS_POPUP, 0, 0, 1, 1, None, None, Some(instance.into()), None) }) else {
+        let _ = ready.send(None);
+        return;
+    };
+    let mut state = ToastWindow {
+        title: Vec::new(),
+        detail: Vec::new(),
+        title_font: make_toast_font(14, FW_SEMIBOLD.0 as i32),
+        detail_font: make_toast_font(12, FW_NORMAL.0 as i32),
+        is_error: false,
+        dpi: 96,
+    };
+    unsafe {
+        let _ = SetLayeredWindowAttributes(hwnd, Default::default(), 242, LWA_ALPHA);
+        // Best-effort exclusion from captures so it stays out of recordings on Win10 2004+/Win11.
+        let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+        let round = DWMWCP_ROUND;
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &round as *const _ as _, size_of_val(&round) as u32);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, &mut state as *mut ToastWindow as isize);
+    }
+    let _ = pending;
+    if ready.send(Some(hwnd.0 as isize)).is_err() {
+        unsafe {
+            let _ = DeleteObject(state.title_font.into());
+            let _ = DeleteObject(state.detail_font.into());
+        }
+        return;
+    }
+    let mut msg = MSG::default();
+    while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
+        unsafe {
+            DispatchMessageW(&msg);
+        }
+    }
+    unsafe {
+        let _ = DeleteObject(state.title_font.into());
+        let _ = DeleteObject(state.detail_font.into());
+    }
+}
+
+unsafe extern "system" fn toast_procedure(
+    window: HWND,
+    message: u32,
+    wparam: windows::Win32::Foundation::WPARAM,
+    lparam: windows::Win32::Foundation::LPARAM,
+) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::Foundation::{COLORREF, LRESULT, POINT, RECT, SIZE};
+    use windows::Win32::Graphics::Gdi::{
+        BeginPaint, CreatePen, CreateSolidBrush, DeleteObject, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER,
+        DrawTextW, EndPaint, FillRect, FW_NORMAL, FW_SEMIBOLD, GetDC, GetMonitorInfoW, GetTextExtentPoint32W, InvalidateRect,
+        MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, PAINTSTRUCT, PS_SOLID, Rectangle, ReleaseDC, SelectObject, SetBkMode,
+        SetTextColor, TRANSPARENT,
+    };
+    use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        DefWindowProcW, GWLP_USERDATA, GetClientRect, GetCursorPos, GetWindowLongPtrW, HWND_TOPMOST, KillTimer, SW_HIDE,
+        SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetTimer, SetWindowPos, ShowWindow, WM_PAINT, WM_TIMER,
+    };
+    let rgb = |r: u8, g: u8, b: u8| COLORREF(u32::from(r) | u32::from(g) << 8 | u32::from(b) << 16);
+
+    match message {
+        WM_APP_REPLAY_TOAST => {
+            let payload = TOAST_STATE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .and_then(|p| p.lock().unwrap_or_else(|e| e.into_inner()).take());
+            let ptr = unsafe { GetWindowLongPtrW(window, GWLP_USERDATA) } as *mut ToastWindow;
+            if let (Some(payload), Some(state)) = (payload, unsafe { ptr.as_mut() }) {
+                let mut cursor = POINT::default();
+                let _ = unsafe { GetCursorPos(&mut cursor) };
+                let monitor = unsafe { MonitorFromPoint(cursor, MONITOR_DEFAULTTOPRIMARY) };
+                let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+                let _ = unsafe { GetMonitorInfoW(monitor, &mut info) };
+                let (mut dpi, mut dpi_y) = (96u32, 96u32);
+                let _ = unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y) };
+                let dpi = (dpi as i32).max(96);
+                if dpi != state.dpi {
+                    state.dpi = dpi;
+                    unsafe {
+                        let _ = DeleteObject(state.title_font.into());
+                        let _ = DeleteObject(state.detail_font.into());
+                    }
+                    state.title_font = make_toast_font(14 * dpi / 96, FW_SEMIBOLD.0 as i32);
+                    state.detail_font = make_toast_font(12 * dpi / 96, FW_NORMAL.0 as i32);
+                }
+                let px = |pts: i32| pts * state.dpi / 96;
+                state.title = payload.title;
+                state.detail = payload.detail;
+                state.is_error = payload.is_error;
+
+                let (mut ts, mut ds) = (SIZE::default(), SIZE::default());
+                unsafe {
+                    let dc = GetDC(None);
+                    let old = SelectObject(dc, state.title_font.into());
+                    let _ = GetTextExtentPoint32W(dc, &state.title, &mut ts);
+                    SelectObject(dc, state.detail_font.into());
+                    let _ = GetTextExtentPoint32W(dc, &state.detail, &mut ds);
+                    SelectObject(dc, old);
+                    ReleaseDC(None, dc);
+                }
+                let work = info.rcWork;
+                let max_w = (work.right - work.left - px(48)).max(px(180));
+                let width = (px(16 + 16 + 8) + ts.cx.max(ds.cx)).clamp(px(200), max_w.min(px(460)));
+                let has_detail = !state.detail.is_empty();
+                let height = if has_detail { px(12 + 12 + 3) + ts.cy + ds.cy } else { px(20) + ts.cy };
+                let margin = px(20);
+                let (x, y) = match payload.corner {
+                    crate::config::ToastCorner::TopLeft => (work.left + margin, work.top + margin),
+                    crate::config::ToastCorner::TopRight => (work.right - width - margin, work.top + margin),
+                    crate::config::ToastCorner::BottomLeft => (work.left + margin, work.bottom - height - margin),
+                    crate::config::ToastCorner::BottomRight => (work.right - width - margin, work.bottom - height - margin),
+                };
+                unsafe {
+                    let _ = SetWindowPos(window, Some(HWND_TOPMOST), x, y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                    let _ = ShowWindow(window, SW_SHOWNOACTIVATE);
+                    let _ = InvalidateRect(Some(window), None, true);
+                    SetTimer(Some(window), TOAST_TIMER_ID, payload.duration_ms, None);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            unsafe {
+                let _ = KillTimer(Some(window), TOAST_TIMER_ID);
+                let _ = ShowWindow(window, SW_HIDE);
+            }
+            LRESULT(0)
+        }
+        WM_PAINT => {
+            let ptr = unsafe { GetWindowLongPtrW(window, GWLP_USERDATA) } as *mut ToastWindow;
+            let mut ps = PAINTSTRUCT::default();
+            let dc = unsafe { BeginPaint(window, &mut ps) };
+            if let Some(state) = unsafe { ptr.as_mut() } {
+                let px = |pts: i32| pts * state.dpi / 96;
+                let mut area = RECT::default();
+                let _ = unsafe { GetClientRect(window, &mut area) };
+                unsafe {
+                    let bg = CreateSolidBrush(rgb(0x1E, 0x20, 0x28));
+                    let border_col = if state.is_error { rgb(0xE3, 0x3B, 0x57) } else { rgb(0x37, 0xD2, 0x47) };
+                    let pen = CreatePen(PS_SOLID, px(2).max(1), border_col);
+                    let old_brush = SelectObject(dc, bg.into());
+                    let old_pen = SelectObject(dc, pen.into());
+                    let _ = Rectangle(dc, area.left, area.top, area.right, area.bottom);
+                    SelectObject(dc, old_pen);
+                    SelectObject(dc, old_brush);
+                    let _ = DeleteObject(pen.into());
+                    // Left accent stripe.
+                    let stripe = RECT { left: area.left, top: area.top, right: (area.left + px(4)).min(area.right), bottom: area.bottom };
+                    let accent = CreateSolidBrush(border_col);
+                    FillRect(dc, &stripe, accent);
+                    let _ = DeleteObject(accent.into());
+                    let _ = DeleteObject(bg.into());
+
+                    SetBkMode(dc, TRANSPARENT);
+                    let old_font = SelectObject(dc, state.title_font.into());
+                    SetTextColor(dc, if state.is_error { rgb(0xFF, 0x7B, 0x8F) } else { rgb(0xE8, 0xEA, 0xF0) });
+                    let left = px(16);
+                    let right = (area.right - px(14)).max(left);
+                    if state.detail.is_empty() {
+                        let mut r = RECT { left, top: area.top, right, bottom: area.bottom };
+                        DrawTextW(dc, &mut state.title, &mut r, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+                    } else {
+                        let mid = area.top + (area.bottom - area.top) / 2;
+                        let mut tr = RECT { left, top: area.top + px(8), right, bottom: mid + px(2) };
+                        DrawTextW(dc, &mut state.title, &mut tr, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+                        SelectObject(dc, state.detail_font.into());
+                        SetTextColor(dc, rgb(0xA6, 0xAC, 0xBD));
+                        let mut dr = RECT { left, top: mid - px(1), right, bottom: area.bottom - px(8) };
+                        DrawTextW(dc, &mut state.detail, &mut dr, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+                    }
+                    SelectObject(dc, old_font);
+                }
+            }
+            let _ = unsafe { EndPaint(window, &ps) };
+            LRESULT(0)
+        }
+        _ => unsafe { DefWindowProcW(window, message, wparam, lparam) },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

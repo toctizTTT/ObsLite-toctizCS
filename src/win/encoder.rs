@@ -25,11 +25,11 @@ use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::core::{BOOL, Interface};
 
 use crate::camera::{self, PixelRect, Place};
-use crate::capture::{Placement, placement};
+use crate::capture::{EncoderOptions, Placement, placement};
 use crate::i18n::tr;
 use crate::fmp4::{Format, Mp4};
 use crate::media::{self, Audio, Clock, Packet, TICKS_PER_SECOND};
-use super::mf::{AAC_BITRATE, Aac, Converter, H264, Media, Scaler, VideoEvent};
+use super::mf::{Aac, Converter, H264, Media, Scaler, VideoEvent, diag_log};
 pub use super::mf::list_hardware_encoders_early;
 
 /// Queued NV12 frames (200 ms at 60 fps, about 3 MB each at 1080p), made as they are first
@@ -56,6 +56,8 @@ pub struct EncoderSettings {
     pub overlay: Option<Place>,
     /// Stretch a source narrower than 16:9 to the 16:9 frame at its height.
     pub stretch_16_9: bool,
+    /// Advanced encoder tuning options.
+    pub options: EncoderOptions,
 }
 
 /// A scaler and the frame size it was made for; no scaler if the GPU cannot scale.
@@ -212,6 +214,7 @@ struct Inner {
     queue: Mutex<FrameQueue>,
     queued: Condvar,
     output: Arc<Mutex<Outputs>>,
+    log_enabled: bool,
 }
 
 pub struct Encoder {
@@ -260,11 +263,23 @@ impl Encoder {
         media: Media,
     ) -> Result<Self, String> {
         let fps = s.fps.max(1);
-        let h264 = H264::new(device, s.output, fps, s.bitrate)
-            .map_err(|e| tr!("no se pudo iniciar el codificador H.264: {}", "could not start the H.264 encoder: {}", e))?;
+        let log_enabled = s.options.log_enabled;
+        let h264 = H264::new(device, s.output, fps, s.bitrate, s.options)
+            .map_err(|e| {
+                diag_log(log_enabled, &format!("H.264 encoder init failed: {e}"));
+                tr!("no se pudo iniciar el codificador H.264: {}", "could not start the H.264 encoder: {}", e)
+            })?;
         let encoder_name = h264.name.clone();
-        let aacs = (0..s.audio_tracks).map(|_| Aac::new().map(Com)).collect::<windows::core::Result<Vec<_>>>().map_err(|e| e.to_string())?;
-        let audio = (!aacs.is_empty()).then(|| Audio { format: Format::aac(AAC_BITRATE), tracks: aacs.len() });
+        let requested_aac = s.options.audio_bitrate_kbps.max(96) * 1000;
+        let aacs = (0..s.audio_tracks)
+            .map(|_| Aac::new(requested_aac, log_enabled).map(Com))
+            .collect::<windows::core::Result<Vec<_>>>()
+            .map_err(|e| {
+                diag_log(log_enabled, &format!("AAC encoder init failed: {e}"));
+                e.to_string()
+            })?;
+        let aac_bitrate = aacs.first().map_or(requested_aac, |a| a.0.bitrate);
+        let audio = (!aacs.is_empty()).then(|| Audio { format: Format::aac(aac_bitrate), tracks: aacs.len() });
         outputs.lock().unwrap().set_audio_format(audio);
         let canvas = create_canvas(device, s.input, s.output)?;
         let inner = Arc::new(Inner {
@@ -278,6 +293,7 @@ impl Encoder {
             queue: Mutex::new(FrameQueue::default()),
             queued: Condvar::new(),
             output: outputs,
+            log_enabled,
         });
 
         let mut threads: Vec<JoinHandle<()>> = Vec::new();
@@ -683,6 +699,7 @@ fn encode_video(inner: &Inner, h264: Com<H264>) {
         let event = match h264.next_event() {
             Ok(event) => event,
             Err(e) => {
+                diag_log(inner.log_enabled, &format!("video next_event error: {e}"));
                 inner.output.lock().unwrap().record_error(e.to_string());
                 break;
             }
@@ -696,6 +713,7 @@ fn encode_video(inner: &Inner, h264: Com<H264>) {
                     let texture = inner.canvas.converter.0.texture(slot);
                     // The encoder would not ask again: stop, keeping what was encoded.
                     if let Err(e) = h264.push(texture, n as i64 * TICKS_PER_SECOND / fps, TICKS_PER_SECOND / fps) {
+                        diag_log(inner.log_enabled, &format!("video push error: {e}"));
                         inner.output.lock().unwrap().record_error(e.to_string());
                         break;
                     }
@@ -713,6 +731,7 @@ fn encode_video(inner: &Inner, h264: Com<H264>) {
                 Ok(None) => {}
                 // Asking again would fail the same way, forever on the software encoder.
                 Err(e) => {
+                    diag_log(inner.log_enabled, &format!("video pull error: {e}"));
                     inner.output.lock().unwrap().record_error(e.to_string());
                     break;
                 }
@@ -734,6 +753,7 @@ fn encode_audio(inner: &Inner, aacs: Vec<Com<Aac>>, rx: Receiver<(u8, Vec<u8>)>)
         match aac.encode(&pcm) {
             Ok(packets) => inner.output.lock().unwrap().audio(tagged(track, packets)),
             Err(e) => {
+                diag_log(inner.log_enabled, &format!("audio encode error (track {track}): {e}"));
                 inner.output.lock().unwrap().record_error(e.to_string());
             }
         }

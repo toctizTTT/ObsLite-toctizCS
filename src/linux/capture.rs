@@ -612,7 +612,7 @@ mod tests {
     #[test]
     fn a_recording_takes_frames_on_the_gpu() {
         gst::init().unwrap();
-        let recording = |region, overlay| RecordConfig { quality: Quality::Medium, resolution: Resolution::Native, stretch_16_9: false, audio_tracks: 0, region, overlay, camera: None };
+        let recording = |region, overlay| RecordConfig { quality: Quality::Medium, resolution: Resolution::Native, stretch_16_9: false, audio_tracks: 0, region, overlay, camera: None, encoder: crate::capture::EncoderOptions::default() };
         let handler = |record| Handler::new(Arc::new(Shared::new(None)), record, 30, 5);
         // Where VA-API can record them (not in CI), in as many formats as it reads, with a region
         // and the webcam too.
