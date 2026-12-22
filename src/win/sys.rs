@@ -878,7 +878,7 @@ fn spawn_toast_thread() -> Option<ToastHandle> {
     let pending_thread = pending.clone();
     std::thread::Builder::new()
         .name("replay-toast".into())
-        .stack_size(128 * 1024)
+        .stack_size(1024 * 1024)
         .spawn(move || {
             toast_thread_main(pending_thread, tx);
         })
@@ -978,6 +978,37 @@ fn toast_thread_main(
     }
 }
 
+/// Draws `text` on one line at `x`, centred vertically between `top` and `bottom`, cut with an
+/// ellipsis to fit `max_width`. Done with `GetTextExtentExPointW` + `TextOutW` on purpose: the
+/// toast used to call `DrawTextW(.. DT_END_ELLIPSIS)`, which crashed inside USER32 with an access
+/// violation when a replay was saved from the hotkey.
+unsafe fn draw_line(dc: windows::Win32::Graphics::Gdi::HDC, text: &[u16], x: i32, top: i32, bottom: i32, max_width: i32) {
+    use windows::Win32::Foundation::SIZE;
+    use windows::Win32::Graphics::Gdi::{GetTextExtentExPointW, GetTextExtentPoint32W, TextOutW};
+    if text.is_empty() || max_width <= 0 {
+        return;
+    }
+    let (mut fit, mut size) = (0i32, SIZE::default());
+    let text_ptr = windows::core::PCWSTR(text.as_ptr());
+    let len = i32::try_from(text.len()).unwrap_or(i32::MAX);
+    if !unsafe { GetTextExtentExPointW(dc, text_ptr, len, max_width, Some(&mut fit), None, &mut size) }.as_bool() {
+        return;
+    }
+    let fit = usize::try_from(fit).unwrap_or(0).min(text.len());
+    let mut shown: Vec<u16> = text[..fit].to_vec();
+    if fit < text.len() {
+        // One character less, for the ellipsis (U+2026).
+        shown.truncate(fit.saturating_sub(1));
+        shown.push(0x2026);
+    }
+    let mut height = SIZE::default();
+    if !unsafe { GetTextExtentPoint32W(dc, &shown, &mut height) }.as_bool() {
+        return;
+    }
+    let y = top + ((bottom - top) - height.cy) / 2;
+    let _ = unsafe { TextOutW(dc, x, y, &shown) };
+}
+
 unsafe extern "system" fn toast_procedure(
     window: HWND,
     message: u32,
@@ -986,10 +1017,9 @@ unsafe extern "system" fn toast_procedure(
 ) -> windows::Win32::Foundation::LRESULT {
     use windows::Win32::Foundation::{COLORREF, LRESULT, POINT, RECT, SIZE};
     use windows::Win32::Graphics::Gdi::{
-        BeginPaint, CreatePen, CreateSolidBrush, DeleteObject, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER,
-        DrawTextW, EndPaint, FillRect, FW_NORMAL, FW_SEMIBOLD, GetDC, GetMonitorInfoW, GetTextExtentPoint32W, InvalidateRect,
-        MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, PAINTSTRUCT, PS_SOLID, Rectangle, ReleaseDC, SelectObject, SetBkMode,
-        SetTextColor, TRANSPARENT,
+        BeginPaint, CreatePen, CreateSolidBrush, DeleteObject, EndPaint, FillRect, FW_NORMAL, FW_SEMIBOLD, GetDC, GetMonitorInfoW,
+        GetTextExtentPoint32W, InvalidateRect, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, PAINTSTRUCT, PS_SOLID,
+        Rectangle, ReleaseDC, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
     };
     use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -1097,17 +1127,15 @@ unsafe extern "system" fn toast_procedure(
                     SetTextColor(dc, if state.is_error { rgb(0xFF, 0x7B, 0x8F) } else { rgb(0xE8, 0xEA, 0xF0) });
                     let left = px(16);
                     let right = (area.right - px(14)).max(left);
+                    let max_width = right - left;
                     if state.detail.is_empty() {
-                        let mut r = RECT { left, top: area.top, right, bottom: area.bottom };
-                        DrawTextW(dc, &mut state.title, &mut r, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+                        draw_line(dc, &state.title, left, area.top, area.bottom, max_width);
                     } else {
                         let mid = area.top + (area.bottom - area.top) / 2;
-                        let mut tr = RECT { left, top: area.top + px(8), right, bottom: mid + px(2) };
-                        DrawTextW(dc, &mut state.title, &mut tr, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+                        draw_line(dc, &state.title, left, area.top + px(8), mid + px(2), max_width);
                         SelectObject(dc, state.detail_font.into());
                         SetTextColor(dc, rgb(0xA6, 0xAC, 0xBD));
-                        let mut dr = RECT { left, top: mid - px(1), right, bottom: area.bottom - px(8) };
-                        DrawTextW(dc, &mut state.detail, &mut dr, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+                        draw_line(dc, &state.detail, left, mid - px(1), area.bottom - px(8), max_width);
                     }
                     SelectObject(dc, old_font);
                 }

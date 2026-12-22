@@ -490,14 +490,19 @@ impl H264 {
                 // Low latency encodes one frame at a time: Quick Sync on Intel UHD graphics then
                 // takes only about 68 frames a second, so above 60 it is left off.
                 let (low_latency, quality_vs_speed) = match opts.preset {
-                    EncoderPreset::LowLatency => (fps <= 60, 0u32),
-                    EncoderPreset::Balanced => (false, 50u32),
-                    EncoderPreset::Quality => (false, 100u32),
+                    EncoderPreset::LowLatency => (fps <= 60, None),
+                    EncoderPreset::Balanced => (false, Some(50u32)),
+                    EncoderPreset::Quality => (false, Some(100u32)),
                 };
-                if let Err(e) = codec.SetValue(&CODECAPI_AVLowLatencyMode, &VARIANT::from(low_latency)) {
-                    diag_log(opts.log_enabled, &format!("'{name}' rejected LowLatencyMode={low_latency}: {e}"));
+                // Low Latency (the default) leaves both exactly as before the Advanced tab existed.
+                if low_latency || opts.preset != EncoderPreset::LowLatency {
+                    if let Err(e) = codec.SetValue(&CODECAPI_AVLowLatencyMode, &VARIANT::from(low_latency)) {
+                        diag_log(opts.log_enabled, &format!("'{name}' rejected LowLatencyMode={low_latency}: {e}"));
+                    }
                 }
-                set(&CODECAPI_AVEncCommonQualityVsSpeed, "QualityVsSpeed", quality_vs_speed);
+                if let Some(q) = quality_vs_speed {
+                    set(&CODECAPI_AVEncCommonQualityVsSpeed, "QualityVsSpeed", q);
+                }
                 // Frames come out in the order they are shown: the MP4 writer gives them no
                 // separate decoding times. Low latency already means this for most encoders, and
                 // without it this keeps them in order (checked at 120 fps on Quick Sync).

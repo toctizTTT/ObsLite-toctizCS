@@ -362,6 +362,8 @@ pub struct App {
     hidden: bool,
     /// Launched with `--minimized` and not yet shown once.
     started_minimized: bool,
+    /// When the window was last sent to the tray by its close button (`None`: not by it).
+    closed_at: Option<Instant>,
     /// True only when the user explicitly chose Exit/Quit (or updater restarts),
     /// so clicking the window's X hides to tray instead of quitting.
     quitting: bool,
@@ -476,6 +478,7 @@ impl App {
             tray_commands: Arc::new(Mutex::new(Vec::new())),
             hidden: start_minimized,
             started_minimized: start_minimized,
+            closed_at: None,
             quitting: false,
             auto_replay: auto_start_replay.then(|| AutoReplayState {
                 retries_left: 3,
@@ -500,9 +503,20 @@ impl App {
             crate::platform::sys::move_window(window, position, place.maximized);
         }
         if start_minimized {
+            // Created hidden so nothing shows; minimized with no taskbar button is how the tray
+            // keeps working (see `hide_to_tray`).
             app.set_taskbar_button(false);
+            app.closed_at = Some(Instant::now());
+            cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
         } else {
             app.bg.sync(&cc.egui_ctx, app.config.background_image.as_deref());
+        }
+        // The Run entry holds the path of the exe when the switch was turned on: a moved or
+        // renamed copy would otherwise never start with Windows again.
+        #[cfg(windows)]
+        if app.config.start_with_windows {
+            let _ = crate::platform::sys::set_start_with_windows(true);
         }
         // An installer downloaded by the last update has been run by now.
         #[cfg(windows)]
@@ -1346,18 +1360,23 @@ impl App {
         if std::mem::take(&mut self.hidden) {
             self.set_taskbar_button(true);
         }
+        self.closed_at = None;
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
     }
 
+    /// Sends the window to the tray the way minimizing does: minimized, with no taskbar button.
+    /// A window hidden outright (`Visible(false)`) would stop eframe from handling hotkeys and
+    /// tray clicks, so Save Replay would do nothing.
     fn hide_to_tray(&mut self, ctx: &egui::Context) {
         if self.tray.is_none() {
             return;
         }
         self.set_taskbar_button(false);
         self.hidden = true;
-        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        self.closed_at = Some(Instant::now());
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
     }
 
     /// Keeps where the window is and how big, for `on_exit` to save. Minimized or full screen it
@@ -1650,13 +1669,17 @@ impl App {
         let minimized = ctx.input(|i| i.viewport().minimized);
         // If creating the tray icon failed, the taskbar must still offer a way back.
         let minimize_to_tray = self.config.minimize_to_tray && self.tray.is_some();
+        // Just closed to the tray: the window is not reported minimized for a moment yet.
+        let settling = self.closed_at.is_some_and(|t| t.elapsed() < Duration::from_secs(1));
+        let keep_hidden = minimize_to_tray || self.closed_at.is_some();
         if minimize_to_tray && !self.hidden && minimized == Some(true) {
             self.set_taskbar_button(false);
             self.hidden = true;
-        } else if self.hidden && (!minimize_to_tray || minimized == Some(false)) {
+        } else if self.hidden && !settling && (!keep_hidden || minimized == Some(false)) {
             // Restored some other way (e.g. Alt+Tab), or no longer minimizing to the tray.
             self.set_taskbar_button(true);
             self.hidden = false;
+            self.closed_at = None;
         }
         let state = TrayState {
             recording: self.is_recording(),
@@ -4602,6 +4625,7 @@ mod tests {
             tray_commands: Arc::new(Mutex::new(Vec::new())),
             hidden: false,
             started_minimized: false,
+            closed_at: None,
             quitting: false,
             auto_replay: None,
             bg: BackgroundCache::default(),
