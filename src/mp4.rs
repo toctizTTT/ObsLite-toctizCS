@@ -1746,12 +1746,13 @@ pub(crate) mod tests {
         std::fs::write(&src, &regular).unwrap();
 
         let probed = probe_mp4(&src).unwrap();
-        assert_eq!(probed.duration_ms, 100);
+        assert_eq!(probed.duration_ms, 149);
 
-        // `fragmented()` has 6 video frames of duration 1000 @ timescale 60_000 (100ms);
-        // sync frames at indices 0, 2, 4 -> times 0ms, 33ms, 67ms.
-        let trimmed_info = trim_mp4(&src, &dst, 40, 85).unwrap();
-        assert!(trimmed_info.duration_ms >= 30 && trimmed_info.duration_ms <= 70);
+        // `fragmented()` has 8 video frames (duration 1000 @ 60_000 -> ~16.67ms each) with sync keyframes at
+        // indices 0 (0ms), 3 (50ms), 6 (100ms), plus 7 audio frames totaling 149ms.
+        // Requesting [60ms, 105ms] snaps start backward to keyframe 3 (50ms) and keeps frames 3..7.
+        let trimmed_info = trim_mp4(&src, &dst, 60, 105).unwrap();
+        assert!(trimmed_info.duration_ms >= 50 && trimmed_info.duration_ms <= 90);
 
         let out_bytes = std::fs::read(&dst).unwrap();
         let boxes = top_level(&out_bytes);
@@ -1764,10 +1765,10 @@ pub(crate) mod tests {
         });
         let read_v = read_back(&out_bytes, traks.next().unwrap());
         let read_a = read_back(&out_bytes, traks.next().unwrap());
-        assert_eq!(read_v.len(), 3, "snapped to keyframe 2, kept frames 2..5");
-        assert_eq!(read_v[0].0, content(1, 2, video[2].size));
-        assert_eq!(read_v[2].0, content(1, 4, video[4].size));
-        assert!(!read_a.is_empty() && read_a.len() <= audio.len());
+        assert_eq!(read_v.len(), 4, "snapped to keyframe 3, kept frames 3..7");
+        assert_eq!(read_v[0].0, content(1, 3, video[3].size));
+        assert_eq!(read_v[3].0, content(1, 6, video[6].size));
+        assert!(!read_a.is_empty() && read_a.len() < audio.len());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
