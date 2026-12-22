@@ -280,6 +280,53 @@ pub fn open_file(path: &Path) {
     });
 }
 
+static FAVORITE_LOCKS: std::sync::Mutex<Option<std::collections::HashMap<PathBuf, std::fs::File>>> = std::sync::Mutex::new(None);
+
+fn set_readonly_flag(path: &Path, readonly: bool) {
+    if let Ok(meta) = std::fs::metadata(path) {
+        let mut perms = meta.permissions();
+        if perms.readonly() != readonly {
+            perms.set_readonly(readonly);
+            let _ = std::fs::set_permissions(path, perms);
+        }
+    }
+}
+
+/// Keeps Favorited clips protected from deletion on disk (`FILE_SHARE_READ | FILE_SHARE_WRITE`,
+/// omitting `FILE_SHARE_DELETE`, plus the Read-Only attribute) while still allowing players to read them.
+pub fn sync_favorite_locks(favorites: &[PathBuf]) {
+    if cfg!(test) {
+        return;
+    }
+    use std::collections::{HashMap, HashSet};
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let wanted: HashSet<PathBuf> = favorites.iter().cloned().collect();
+    let mut guard = FAVORITE_LOCKS.lock().unwrap_or_else(|e| e.into_inner());
+    let map = guard.get_or_insert_with(HashMap::new);
+    let removed: Vec<PathBuf> = map.keys().filter(|p| !wanted.contains(*p)).cloned().collect();
+    for path in removed {
+        map.remove(&path);
+        set_readonly_flag(&path, false);
+    }
+    for path in wanted {
+        if !map.contains_key(&path) && path.is_file() {
+            set_readonly_flag(&path, true);
+            if let Ok(file) = std::fs::OpenOptions::new().read(true).share_mode(1 | 2).open(&path) {
+                map.insert(path, file);
+            }
+        }
+    }
+}
+
+/// Temporarily releases the folder delete lock and read-only flag for a clip before an in-place edit.
+pub fn unlock_favorite_path(path: &Path) {
+    if let Some(map) = FAVORITE_LOCKS.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        map.remove(path);
+    }
+    set_readonly_flag(path, false);
+}
+
 /// Opens a web page in the default browser. Not through Explorer: it splits its arguments at
 /// characters such as `=`, so a link with a query (`?file=msi`) opened the Documents folder.
 /// On a thread of its own, as the browser may take a moment to answer.
@@ -980,7 +1027,7 @@ fn set_window_blur(hwnd: HWND, enable: bool) {
 }
 
 fn toast_thread_main(ready: std::sync::mpsc::Sender<Option<isize>>) {
-    use windows::Win32::Graphics::Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute};
+    use windows::Win32::Graphics::Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute};
     use windows::Win32::Graphics::Gdi::{DeleteObject, FW_BOLD, FW_NORMAL, FW_SEMIBOLD};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -1017,8 +1064,8 @@ fn toast_thread_main(ready: std::sync::mpsc::Sender<Option<isize>>) {
     };
     unsafe {
         let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
-        let round = DWMWCP_ROUND;
-        let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &round as *const _ as _, size_of_val(&round) as u32);
+        let square = DWMWCP_DONOTROUND;
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &square as *const _ as _, size_of_val(&square) as u32);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, &mut state as *mut ToastWindow as isize);
     }
     if ready.send(Some(hwnd.0 as isize)).is_err() {
@@ -1102,39 +1149,23 @@ fn composite_over(dst: u32, sr: u8, sg: u8, sb: u8, sa: u8) -> u32 {
     (out_a << 24) | (out_r << 16) | (out_g << 8) | out_b
 }
 
-fn draw_rounded_card(width: i32, height: i32, radius: f32, blur: bool, is_error: bool) -> Vec<u32> {
+fn draw_sharp_card(width: i32, height: i32, blur: bool, is_error: bool) -> Vec<u32> {
     let mut pixels = vec![0u32; (width * height) as usize];
-    let hw = width as f32 * 0.5;
-    let hh = height as f32 * 0.5;
-    let r = radius.min(hw - 1.5).min(hh - 1.5);
-    let bx = hw - r - 0.5;
-    let by = hh - r - 0.5;
-    let (bg_r, bg_g, bg_b, bg_a) = if blur { (20u8, 22u8, 28u8, 182u8) } else { (24u8, 26u8, 33u8, 248u8) };
+    let (bg_r, bg_g, bg_b, bg_a) = if blur { (20u8, 22u8, 28u8, 184u8) } else { (24u8, 26u8, 33u8, 250u8) };
     let (bd_r, bd_g, bd_b, bd_a) = if is_error {
-        (230u8, 62u8, 90u8, 228u8)
+        (230u8, 62u8, 90u8, 238u8)
     } else if blur {
-        (165u8, 172u8, 190u8, 120u8)
+        (165u8, 172u8, 190u8, 145u8)
     } else {
-        (132u8, 138u8, 156u8, 145u8)
+        (132u8, 138u8, 156u8, 175u8)
     };
+    let interior = premul_pixel(bg_r, bg_g, bg_b, bg_a);
+    let border = composite_over(interior, bd_r, bd_g, bd_b, bd_a);
 
     for y in 0..height {
-        let py = y as f32 + 0.5 - hh;
         for x in 0..width {
-            let px = x as f32 + 0.5 - hw;
-            let qx = px.abs() - bx;
-            let qy = py.abs() - by;
-            let ox = qx.max(0.0);
-            let oy = qy.max(0.0);
-            let dist = (ox * ox + oy * oy).sqrt() + qx.max(qy).min(0.0) - r;
-            let fill_cov = (0.5 - dist).clamp(0.0, 1.0);
-            if fill_cov <= 0.0 {
-                continue;
-            }
-            let base = premul_pixel(bg_r, bg_g, bg_b, (f32::from(bg_a) * fill_cov).round() as u8);
-            // Crisp 1px anti-aliased inner rim near `dist in [-1.0, 0.5]`.
-            let rim_cov = ((1.0 - (dist + 0.35).abs() * 1.15).clamp(0.0, 1.0)) * fill_cov;
-            pixels[(y * width + x) as usize] = composite_over(base, bd_r, bd_g, bd_b, (f32::from(bd_a) * rim_cov).round() as u8);
+            let on_edge = x == 0 || x == width - 1 || y == 0 || y == height - 1;
+            pixels[(y * width + x) as usize] = if on_edge { border } else { interior };
         }
     }
     pixels
@@ -1317,7 +1348,7 @@ unsafe extern "system" fn toast_procedure(
 ) -> windows::Win32::Foundation::LRESULT {
     use windows::Win32::Foundation::{LRESULT, POINT, SIZE};
     use windows::Win32::Graphics::Gdi::{
-        CreateRoundRectRgn, DeleteObject, FW_BOLD, FW_NORMAL, FW_SEMIBOLD, GetDC, GetMonitorInfoW, GetTextExtentPoint32W,
+        DeleteObject, FW_BOLD, FW_NORMAL, FW_SEMIBOLD, GetDC, GetMonitorInfoW, GetTextExtentPoint32W,
         MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, ReleaseDC, SelectObject, SetWindowRgn,
     };
     use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
@@ -1392,21 +1423,15 @@ unsafe extern "system" fn toast_procedure(
                     crate::config::ToastCorner::BottomRight => (work.right - width - margin, work.bottom - height - margin),
                 };
 
-                let radius = px(18);
                 if state.blur_applied != Some(payload.blur) {
                     set_window_blur(window, payload.blur);
                     state.blur_applied = Some(payload.blur);
                 }
                 unsafe {
-                    if payload.blur {
-                        let rgn = CreateRoundRectRgn(0, 0, width + 1, height + 1, radius * 2, radius * 2);
-                        let _ = SetWindowRgn(window, Some(rgn), false);
-                    } else {
-                        let _ = SetWindowRgn(window, None, false);
-                    }
+                    let _ = SetWindowRgn(window, None, false);
                 }
 
-                let mut pixels = draw_rounded_card(width, height, radius as f32, payload.blur, payload.is_error);
+                let mut pixels = draw_sharp_card(width, height, payload.blur, payload.is_error);
                 let logo_cx = pad_x as f32 + logo_size as f32 * 0.5;
                 let logo_cy = pad_y as f32 + header_h as f32 * 0.5;
                 draw_circular_logo(&mut pixels, width, height, logo_cx, logo_cy, logo_size as f32 * 0.5);

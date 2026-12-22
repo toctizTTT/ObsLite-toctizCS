@@ -111,6 +111,10 @@ pub fn open_file(path: &Path) {
     open_folder(path);
 }
 
+pub fn sync_favorite_locks(_favorites: &[PathBuf]) {}
+
+pub fn unlock_favorite_path(_path: &Path) {}
+
 /// Shows `text` in a notification, on its own thread.
 pub fn notify(text: &str) {
     if cfg!(test) {

@@ -218,10 +218,8 @@ impl ClipsState {
     }
 
     pub fn sync_badge_count(&mut self, folder: &Path, session_saved: &HashSet<PathBuf>) {
-        let should_scan = self.dirty
-            || self.folder.as_deref() != Some(folder)
-            || self.last_scan.is_none_or(|t| t.elapsed() > Duration::from_secs(12));
-        if should_scan {
+        // Avoid periodic disk `read_dir` scans while in Studio; only rescan when flagged dirty or folder changes.
+        if self.dirty || self.folder.as_deref() != Some(folder) {
             self.scan_folder(folder, session_saved);
         }
     }
@@ -774,13 +772,34 @@ impl ClipsState {
                         }
 
                         let r_del = Rect::from_min_size(pos2(thumb_rect.right() - 64.0, thumb_rect.top() + 8.0), icon_size);
-                        let del_resp = ui.interact(r_del, ui.scope_id().with((&entry.path, "del")), Sense::click());
-                        ui.painter().rect_filled(r_del, CornerRadius::same(6), if del_resp.hovered() { Color32::from_rgb(0x2B, 0x2E, 0x3A) } else { pill_bg });
-                        paint_trash(ui.painter(), r_del.center(), 6.0, Color32::from_rgb(0xEE, 0x7E, 0x86));
+                        let del_resp = ui.interact(
+                            r_del,
+                            ui.scope_id().with((&entry.path, "del")),
+                            if is_fav { Sense::hover() } else { Sense::click() },
+                        );
+                        ui.painter().rect_filled(
+                            r_del,
+                            CornerRadius::same(6),
+                            if !is_fav && del_resp.hovered() { Color32::from_rgb(0x2B, 0x2E, 0x3A) } else { pill_bg },
+                        );
+                        let del_col = if is_fav { Color32::from_rgb(0x6E, 0x73, 0x82) } else { Color32::from_rgb(0xEE, 0x7E, 0x86) };
+                        paint_trash(ui.painter(), r_del.center(), 6.0, del_col);
+                        if is_fav {
+                            // Subtle diagonal protection slash over trash icon when favorited.
+                            ui.painter().line_segment(
+                                [pos2(r_del.left() + 5.0, r_del.bottom() - 5.0), pos2(r_del.right() - 5.0, r_del.top() + 5.0)],
+                                Stroke::new(1.5, GOLD),
+                            );
+                        }
                         if del_resp.hovered() {
                             any_overlay_hit = true;
                         }
-                        if del_resp.on_hover_text(tr!("Eliminar clip", "Delete Clip")).clicked() {
+                        let del_tip = if is_fav {
+                            tr!("Clip favorito protegido (quita la estrella para borrar)", "Favorited clip is protected (unstar to delete)")
+                        } else {
+                            tr!("Eliminar clip", "Delete Clip")
+                        };
+                        if del_resp.on_hover_text(del_tip).clicked() && !is_fav {
                             self.confirm_delete = Some(entry.path.clone());
                         }
 
@@ -885,8 +904,8 @@ impl ClipsState {
         // Fit preview height smoothly inside smaller laptop screens (e.g. 1280x720) without clipping bottom buttons!
         let avail = ctx.content_rect();
         let max_modal_h = (avail.height() - 48.0).max(340.0);
-        let preview_h: f32 = (max_modal_h - 175.0).clamp(180.0, 340.0);
-        let preview_w: f32 = (preview_h * 16.0 / 9.0).min((avail.width() - 80.0).max(360.0));
+        let preview_h: f32 = (max_modal_h - 198.0).clamp(170.0, 325.0);
+        let preview_w: f32 = (preview_h * 16.0 / 9.0).min((avail.width() - 80.0).max(380.0)).max(540.0_f32.min(avail.width() - 60.0));
 
         let resp = egui::Modal::new(egui::Id::unique("clip_trim_editor"))
             .frame(egui::Frame::new().fill(CARD_BG).stroke(Stroke::new(1.0, CARD_BORDER)).corner_radius(10).inner_margin(14))
@@ -916,29 +935,57 @@ impl ClipsState {
                 }
 
                 ui.add_space(8.0);
-                // Interactive Trim Timeline with stateful handle dragging
+                // Easy, chunky 48px-tall Interactive Trim Timeline
                 let mut seek_to: Option<(u64, bool)> = None;
-                let (track_rect, track_resp) = ui.allocate_exact_size(vec2(preview_w, 32.0), Sense::click_and_drag());
+                let (track_rect, track_resp) = ui.allocate_exact_size(vec2(preview_w, 48.0), Sense::click_and_drag());
                 let dur = (ed.duration_ms.max(1)) as f32;
-                let start_x = track_rect.left() + (ed.start_ms as f32 / dur) * track_rect.width();
-                let end_x = track_rect.left() + (ed.end_ms as f32 / dur) * track_rect.width();
-                let play_x = track_rect.left() + (ed.playhead_ms as f32 / dur) * track_rect.width();
+                let pad = 7.0;
+                let inner_left = track_rect.left() + pad;
+                let inner_w = (track_rect.width() - pad * 2.0).max(40.0);
+                let start_x = inner_left + (ed.start_ms as f32 / dur) * inner_w;
+                let end_x = inner_left + (ed.end_ms as f32 / dur) * inner_w;
+                let play_x = inner_left + (ed.playhead_ms as f32 / dur) * inner_w;
 
                 let p = ui.painter();
-                p.rect_filled(track_rect, CornerRadius::same(6), Color32::from_rgb(0x11, 0x13, 0x18));
-                let sel_rect = Rect::from_min_max(pos2(start_x, track_rect.top() + 3.0), pos2(end_x.max(start_x + 4.0), track_rect.bottom() - 3.0));
-                p.rect_filled(sel_rect, CornerRadius::same(4), Color32::from_rgba_unmultiplied(0x58, 0x65, 0xF2, 85));
-                p.rect_stroke(sel_rect, CornerRadius::same(4), Stroke::new(1.5, DISCORD_BLUE), egui::StrokeKind::Inside);
-                p.rect_filled(Rect::from_min_max(pos2(start_x - 3.5, track_rect.top()), pos2(start_x + 3.5, track_rect.bottom())), CornerRadius::same(2), DISCORD_BLUE);
-                p.rect_filled(Rect::from_min_max(pos2(end_x - 3.5, track_rect.top()), pos2(end_x + 3.5, track_rect.bottom())), CornerRadius::same(2), DISCORD_BLUE);
-                p.vline(play_x, track_rect.y_range(), Stroke::new(2.0, Color32::WHITE));
+                p.rect_filled(track_rect, CornerRadius::same(6), Color32::from_rgb(0x10, 0x12, 0x17));
+                // Subtle tick ruler lines across timeline
+                for step in 1..10 {
+                    let tx = inner_left + inner_w * (step as f32 / 10.0);
+                    p.vline(tx, track_rect.top() + 8.0..=track_rect.bottom() - 8.0, Stroke::new(1.0, Color32::from_rgb(0x23, 0x26, 0x31)));
+                }
+                // Highlight kept selection range
+                let sel_rect = Rect::from_min_max(pos2(start_x, track_rect.top() + 4.0), pos2(end_x.max(start_x + 6.0), track_rect.bottom() - 4.0));
+                p.rect_filled(sel_rect, CornerRadius::same(4), Color32::from_rgba_unmultiplied(0x58, 0x65, 0xF2, 72));
+                p.rect_stroke(sel_rect, CornerRadius::same(4), Stroke::new(2.0, DISCORD_BLUE), egui::StrokeKind::Inside);
+
+                // Hover detection for Start / End handles so cursor glow helps grab easily
+                let hover_pos = track_resp.hover_pos();
+                let hover_start = ed.dragging == DragTarget::Start || hover_pos.is_some_and(|hp| (hp.x - start_x).abs() <= 14.0);
+                let hover_end = ed.dragging == DragTarget::End || (!hover_start && hover_pos.is_some_and(|hp| (hp.x - end_x).abs() <= 14.0));
+
+                // Wide 14px grab handles with crisp grip lines
+                for &(hx, active) in &[(start_x, hover_start), (end_x, hover_end)] {
+                    let hrect = Rect::from_center_size(pos2(hx, track_rect.center().y), vec2(14.0, 44.0));
+                    let hcol = if active { Color32::from_rgb(0x79, 0x84, 0xF8) } else { DISCORD_BLUE };
+                    p.rect_filled(hrect, CornerRadius::same(4), hcol);
+                    for gx in [-2.0, 2.0] {
+                        p.line_segment([pos2(hx + gx, track_rect.center().y - 8.0), pos2(hx + gx, track_rect.center().y + 8.0)], Stroke::new(1.5, Color32::WHITE));
+                    }
+                }
+                // Playhead needle with top triangle cap
+                p.vline(play_x, track_rect.top() + 2.0..=track_rect.bottom() - 2.0, Stroke::new(2.0, Color32::WHITE));
+                p.add(egui::Shape::convex_polygon(
+                    vec![pos2(play_x - 5.0, track_rect.top()), pos2(play_x + 5.0, track_rect.top()), pos2(play_x, track_rect.top() + 7.0)],
+                    Color32::WHITE,
+                    Stroke::NONE,
+                ));
 
                 if (track_resp.drag_started() || track_resp.clicked())
                     && let Some(pointer) = track_resp.interact_pointer_pos()
                 {
-                    ed.dragging = if (pointer.x - start_x).abs() <= 14.0 {
+                    ed.dragging = if (pointer.x - start_x).abs() <= 22.0 && (pointer.x - start_x).abs() <= (pointer.x - end_x).abs() {
                         DragTarget::Start
-                    } else if (pointer.x - end_x).abs() <= 14.0 {
+                    } else if (pointer.x - end_x).abs() <= 22.0 {
                         DragTarget::End
                     } else {
                         DragTarget::Playhead
@@ -947,7 +994,7 @@ impl ClipsState {
                 if (track_resp.dragged() || track_resp.clicked())
                     && let Some(pointer) = track_resp.interact_pointer_pos()
                 {
-                    let ratio = ((pointer.x - track_rect.left()) / track_rect.width()).clamp(0.0, 1.0);
+                    let ratio = ((pointer.x - inner_left) / inner_w).clamp(0.0, 1.0);
                     let ms = (ratio * dur).round() as u64;
                     match ed.dragging {
                         DragTarget::Start => {
@@ -970,7 +1017,7 @@ impl ClipsState {
 
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    let (pb_r, pb_resp) = ui.allocate_exact_size(vec2(34.0, 26.0), Sense::click());
+                    let (pb_r, pb_resp) = ui.allocate_exact_size(vec2(32.0, 26.0), Sense::click());
                     ui.painter().rect_filled(pb_r, CornerRadius::same(5), if pb_resp.hovered() { PILL_ACTIVE } else { BTN_DARK });
                     if ed.playing {
                         paint_pause_bars(ui.painter(), pb_r.center(), 5.5, Color32::WHITE);
@@ -981,16 +1028,30 @@ impl ClipsState {
                         ed.playing = !ed.playing;
                         ed.last_step = Instant::now();
                     }
-                    ui.label(tr!("Inicio:", "Start:"));
+                    if ui
+                        .add(Button::new(tr!("[ Inicio", "[ Set Start")).fill(BTN_DARK))
+                        .on_hover_text(tr!("Fija el inicio del corte en el cabezal actual", "Set trim Start at current Playhead"))
+                        .clicked()
+                    {
+                        ed.start_ms = ed.playhead_ms.min(ed.end_ms.saturating_sub(300));
+                        seek_to = Some((ed.start_ms, true));
+                    }
                     let mut start_s = ed.start_ms as f64 / 1000.0;
                     if ui.add(egui::DragValue::new(&mut start_s).range(0.0..=(ed.end_ms.saturating_sub(300) as f64 / 1000.0)).speed(0.1).suffix(" s")).changed() {
                         ed.start_ms = (start_s * 1000.0).round() as u64;
                         seek_to = Some((ed.start_ms, true));
                     }
-                    ui.label(tr!("Fin:", "End:"));
                     let mut end_s = ed.end_ms as f64 / 1000.0;
                     if ui.add(egui::DragValue::new(&mut end_s).range((ed.start_ms + 300) as f64 / 1000.0..=(ed.duration_ms as f64 / 1000.0)).speed(0.1).suffix(" s")).changed() {
                         ed.end_ms = (end_s * 1000.0).round() as u64;
+                        seek_to = Some((ed.end_ms.saturating_sub(50), true));
+                    }
+                    if ui
+                        .add(Button::new(tr!("Fin ]", "Set End ]")).fill(BTN_DARK))
+                        .on_hover_text(tr!("Fija el fin del corte en el cabezal actual", "Set trim End at current Playhead"))
+                        .clicked()
+                    {
+                        ed.end_ms = ed.playhead_ms.max(ed.start_ms + 300).min(ed.duration_ms);
                         seek_to = Some((ed.end_ms.saturating_sub(50), true));
                     }
                     let kept = ed.end_ms.saturating_sub(ed.start_ms);
@@ -1026,6 +1087,7 @@ impl ClipsState {
                             .clicked()
                             && let Some(tx) = &self.worker_tx
                         {
+                            crate::platform::sys::unlock_favorite_path(&ed.path);
                             ed.trimming = true;
                             let _ = tx.send(WorkerReq::Trim { src: ed.path.clone(), dst: ed.path.clone(), start_ms: ed.start_ms, end_ms: ed.end_ms, replace: true });
                         }
@@ -1054,8 +1116,8 @@ impl ClipsState {
         ctx: &egui::Context,
         folder: &Path,
         session_saved: &HashSet<PathBuf>,
-        favorites: &mut Vec<PathBuf>,
-        action: &mut ClipsAction,
+        favorites: &[PathBuf],
+        _action: &mut ClipsAction,
     ) {
         let Some(target) = self.confirm_delete.clone() else { return };
         let name = target.file_name().and_then(|n| n.to_str()).unwrap_or("clip.mp4").to_owned();
@@ -1072,13 +1134,11 @@ impl ClipsState {
                     if ui.button(tr!("Cancelar", "Cancel")).clicked() {
                         close = true;
                     }
-                    if ui.add(Button::new(RichText::new(tr!("Eliminar", "Delete")).color(Color32::WHITE)).fill(DISCORD_RED)).clicked() {
+                    if ui.add(Button::new(RichText::new(tr!("Eliminar", "Delete")).color(Color32::WHITE)).fill(DISCORD_RED)).clicked()
+                        && !favorites.contains(&target)
+                    {
                         let _ = fs::remove_file(&target);
                         self.thumbs.remove(&target);
-                        if let Some(pos) = favorites.iter().position(|p| p == &target) {
-                            favorites.remove(pos);
-                            *action = ClipsAction::FavoritesChanged;
-                        }
                         self.scan_folder(folder, session_saved);
                         close = true;
                     }

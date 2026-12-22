@@ -579,6 +579,7 @@ impl App {
             app.to_repair = app.config.unfinished.iter().map(|u| u.path.clone()).collect();
             app.repair_recordings();
         }
+        crate::platform::sys::sync_favorite_locks(&app.config.favorite_clips);
         app
     }
 
@@ -3808,9 +3809,11 @@ impl eframe::App for App {
                     self.sync_hotkeys();
                 }
                 ClipsAction::FavoritesChanged => {
+                    crate::platform::sys::sync_favorite_locks(&self.config.favorite_clips);
                     let _ = self.config.save();
                 }
                 ClipsAction::ClipSaved { path, replaced } => {
+                    crate::platform::sys::sync_favorite_locks(&self.config.favorite_clips);
                     self.saved_clips_session.insert(path.clone());
                     let short = path.file_name().and_then(|n| n.to_str()).unwrap_or("clip.mp4");
                     let title = if replaced { tr!("Clip recortado", "Clip trimmed") } else { tr!("Copia guardada", "Trimmed copy saved") };
