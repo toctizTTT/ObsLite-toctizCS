@@ -1,84 +1,91 @@
 # Obs Lite — Custom Edition (`toctizTTT`)
 
 > **Bản custom bởi / Customized by:** [toctizTTT](https://github.com/toctizTTT)
-> **Nguồn gốc / Upstream:** Dựa trên [25Dark25/ObsLite](https://github.com/25Dark25/ObsLite) (MIT License) — mọi bản quyền gốc thuộc về tác giả upstream.
-> **Tải bản build Win10 / Win11 x64 / Download:** [Releases (`v0.9.16-custom`)](https://github.com/toctizTTT/ObsLite-toctizCS/releases/latest) · Không cần Visual C++ runtime (`+crt-static`).
+> **Nguồn gốc / Upstream:** Dựa trên [25Dark25/ObsLite](https://github.com/25Dark25/ObsLite) (MIT License) — toàn bộ bản quyền phần mềm gốc thuộc về tác giả upstream.
+> **Tải bản Windows 10/11 (x64) / Download:** [Releases (`v0.9.19-custom`)](https://github.com/toctizTTT/ObsLite-toctizCS/releases/latest) · Chỉ 1 file `.exe` (~9 MB), chạy ngay không cần cài thêm thư viện ngoài.
 
 <details open>
-<summary><b>🇻🇳 Tiếng Việt — Các tính năng được thêm mới</b></summary>
+<summary><b>🇻🇳 Tiếng Việt — Bản tối ưu nhẹ máy & các tính năng custom thêm</b></summary>
 
-1. **Khởi động cùng Windows, chạy ẩn System Tray & tự bật Instant Replay**
-   - **Start with Windows:** ghi/xóa `"<exe>" --minimized` vào `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (không cần quyền Admin).
-   - **Close to tray & chạy ẩn:** bấm nút `X` sẽ ẩn xuống system tray thay vì thoát (chỉ thoát hẳn khi chọn **Exit** từ tray hoặc menu `File`); hỗ trợ cờ `--minimized` khởi động thẳng xuống tray, không nháy cửa sổ.
-   - **Instant Replay on Startup:** tùy chọn tự bật Replay Buffer ngay khi mở app (kể cả khi ẩn dưới tray), retry nhẹ không treo UI tối đa **3 lần** (cách nhau 2 giây).
+Bản này được **tối ưu lại để chạy nhẹ CPU/RAM/GPU nhất khi vừa chơi game vừa bật Replay**, đồng thời bổ sung thêm nhiều tiện ích thiết thực để dùng hằng ngày dễ hơn:
 
-2. **Tùy biến sâu Instant Replay & Pop-up ưu tiên (Win32 GDI thuần)**
-   - Chỉnh linh hoạt thời lượng buffer từ **10 giây đến 15 phút** (thanh trượt + ô nhập số).
-   - **Giới hạn RAM tối đa (Max RAM MB)** kèm ước lượng RAM theo thời lượng + bitrate hiện tại (tránh tràn RAM máy 8 GB).
-   - Chọn **thư mục lưu riêng** cho Replay và **tiền tố tên file** (mặc định `Replay_`).
-   - **Pop-up báo đã lưu clip:** 1 cửa sổ Win32 `WS_POPUP` + GDI tái sử dụng duy nhất trên luồng riêng (`WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT`, hiện bằng `SW_SHOWNOACTIVATE`) — giao diện bo tròn tối giản với logo **OBS Lite** + `now`, hỗ trợ **blur nền tối nhẹ** hoặc **tắt blur để thành nền đục**, **không cướp focus game**, viền đỏ khi lỗi.
-   - **Tab riêng `Replay Buffer` & AVD:** Gom toàn bộ tùy chỉnh Replay Buffer (kể cả tự bật khi khởi động) vào tab riêng kèm **Quick-Save (cắt N giây cuối)** và **Low-Disk Guard (bảo vệ đầy ổ)**; rê chuột lên bất kỳ tab Settings nào đều hiện chú thích nội dung.
+### ⚡ Đã tối ưu lại cho việc chơi game
+- **Nằm im dưới khay hệ thống (System Tray):** Khi bạn bấm ẩn hoặc thu nhỏ xuống góc phải màn hình, app tự tắt màn hình xem trước (Preview), ngừng kiểm tra cửa sổ nền và giảm tần suất chạy ngầm để nhường tối đa CPU/GPU cho game.
+- **Ưu tiên nén bằng Card đồ họa (GPU):** Dùng NVENC (NVIDIA), QuickSync (Intel) hoặc AMF (AMD) với cơ chế đồng bộ trực tiếp không tốn vòng chờ CPU.
+- **Cảnh báo nếu máy lỡ chạy bằng CPU:** Hiện rõ nhãn **`GPU`** (xanh) hoặc cảnh báo **`CPU Encoder`** (vàng) ở thanh dưới cùng và hiện thông báo ngay nếu driver không dùng được GPU — giúp bạn phát hiện kịp thời nguyên nhân tụt FPS.
+- **Giảm copy khung hình & cấp phát bộ nhớ thừa:** Hạn chế sao chép lại ảnh màn hình khi đang quay ẩn dưới khay và tái sử dụng bộ nhớ đệm âm thanh.
 
-6. **Tab `Clips` kiểu Discord & Trình cắt video MP4 không giảm chất lượng**
-   - Chuyển nhanh giữa `Studio` và `Clips` trên thanh trên cùng.
-   - Thư viện `Clips` lấy trực tiếp từ thư mục Replay (lọc `Today` / `All Clips` / `Favorites`, tìm kiếm, sắp xếp, badge `NEW`, đánh dấu sao yêu thích, mở nhanh hoặc xóa an toàn).
-   - **Clip Trimmer / Editor tích hợp:** xem trước khung hình qua Media Foundation, kéo chọn đoạn `Start` / `End` và cắt stream-copy thuần Rust (`mp4::trim_mp4`) không cần ffmpeg, giữ nguyên 100% chất lượng gốc (lưu bản mới hoặc ghi đè file gốc).
+### 🛠️ Các tính năng custom đã thêm
 
-3. **Hình nền tùy chỉnh (Custom Background)**
-   - Chọn ảnh cục bộ (`.png`, `.jpg`, `.jpeg`, `.webp`) + nút **Clear** để về nền tối Yami mặc định.
-   - Thanh trượt **Overlay Dim** giữ chữ, nút bấm và Audio Mixer dễ đọc.
-   - Chế độ hiển thị: **Fill (Cover)** / **Fit** / **Stretch**.
-   - Decode & resize tối đa `1920px` **đúng 1 lần** rồi cache thành texture của egui; không decode lại mỗi frame và không render khi ẩn dưới tray.
+1. **Tự khởi động & chạy ẩn gọn gàng**
+   - Bật **Start with Windows** để tự mở ở chế độ thu gọn (`--minimized`) không nháy cửa sổ lên màn hình.
+   - Bấm nút **`X`** sẽ thu gọn xuống khay hệ thống thay vì tắt hẳn (chỉ thoát thật khi chọn **Exit** ở menu khay hoặc menu `File`).
+   - Tùy chọn **tự bật Replay Buffer ngay khi mở app** (tự thử lại tối đa 3 lần nếu âm thanh/màn hình lúc mới khởi động máy chưa sẵn sàng).
+   - *Ví dụ:* Mở máy lên, app tự chạy ngầm dưới góc phải và bật sẵn Replay Buffer. Bạn chỉ việc vào game chơi luôn, không cần mở OBS lên chỉnh tay mỗi lần.
 
-4. **Tab `Advanced` (nối thật vào backend)**
-   - Có cảnh báo ở đầu tab và nút **Reset to Defaults**.
-   - **Video & Encoder:** chọn encoder (`Auto` / `Intel QuickSync` / `NVIDIA NVENC` / `AMD AMF` / `Software`), Video Bitrate (Kbps, `0 = Auto`), Rate Control (`VBR` / `CBR` / `CQP`), Keyframe Interval (1–10s), Preset (`Low Latency` / `Balanced` / `Quality`), Target FPS (15–240), Output Resolution (`Native` / `1440p` / `1080p` / `720p`).
-   - **Audio:** Audio Bitrate (`128` / `160` / `192` / `256` / `320 kbps`; *MS AAC trên Windows thường hỗ trợ tối đa 192 kbps và sẽ tự fallback nếu bị từ chối*).
-   - **System & Performance:** Process Priority (`Normal` / `Above Normal` / `High`), công tắc **Auto-disable Preview when minimized / in tray** (mặc định bật), công tắc ghi log chẩn đoán `encoder.log`.
+2. **Instant Replay tùy biến sâu & Pop-up báo lưu không văng game**
+   - Chỉnh thời gian lưu từ **10 giây đến 15 phút**, có **giới hạn RAM tối đa** kèm số RAM ước tính để máy 8 GB không bị tràn bộ nhớ.
+   - Chọn **thư mục lưu riêng**, tự đặt **tiền tố tên file** (ví dụ `Replay_`), tính năng **Quick-Save** (chỉ cắt lấy *N giây cuối* khi nhấn phím tắt) và tự chặn lưu nếu ổ cứng sắp đầy.
+   - **Pop-up thông báo riêng:** Hiện ô vuông cạnh sắc nét ở góc màn hình (chọn được 4 góc, độ trễ tự tắt, bật nền mờ nhẹ hoặc nền đục, logo OBS Lite + `now`), **không cướp chuột hay bàn phím** khi đang chơi game.
+   - *Ví dụ:* Bạn đặt Buffer dài 2 phút (tối đa 350 MB RAM) và Quick-Save 30 giây. Khi có pha hay, bấm phím tắt → góc màn hình hiện gọn `"Clip saved"` 2.5 giây rồi tắt, chuột và tâm ngắm trong game không bị khựng hay văng cửa sổ.
 
-5. **Tiếng Việt & Chú thích `( ! )` (Win10 / Win11)**
-   - Thêm ngôn ngữ **Tiếng Việt** (`vi.rs`) giữ nguyên thuật ngữ kỹ thuật/OBS.
-   - Bổ sung biểu tượng hình tròn dấu **`!`** cạnh các thiết lập để giải thích trực tiếp chức năng khi rê chuột.
-   - Tối ưu bỏ trùng lặp FPS/Resolution giữa tab `Video` và `Advanced`, đồng thời dùng `TextOutW` cho cả `flash` và `replay_toast` để tương thích ổn định Win10/Win11.
+3. **Tab `Clips` xem, bảo vệ & cắt video ngay trong app**
+   - Chuyển nhanh giữa `Studio` và `Clips` trên thanh trên cùng để xem lại các video trong thư mục lưu (lọc `Today`, `All Clips`, `Favorites`, tìm theo tên).
+   - **Chống xóa nhầm clip yêu thích (★):** Video đã gắn sao sẽ bị khóa nút xóa trong app và **khóa luôn không cho xóa trực tiếp trong thư mục Windows** cho đến khi bạn bỏ sao.
+   - **Cắt bớt đầu/cuối video giữ nguyên nét gốc:** Thanh timeline to rộng dễ kéo, có nút bấm nhanh **`[ Set Start`** / **`Set End ]`** tại đúng đoạn đang xem, lưu thành file mới hoặc ghi đè file gốc mà không cần cài thêm ffmpeg.
+   - *Ví dụ:* Lưu nhầm đoạn clip dài 2 phút nhưng pha highlight chỉ nằm ở 15 giây cuối → sang tab `Clips` → bấm `Edit` → kéo hoặc bấm `[ Set Start` → lưu ra file 15 giây gọn nhẹ để gửi ngay cho bạn bè.
+
+4. **Hình nền tùy chỉnh (Custom Background)**
+   - Chọn ảnh cá nhân (`.png`, `.jpg`, `.jpeg`, `.webp`) làm nền cho giao diện kèm nút **Clear** để quay về nền tối mặc định.
+   - Có thanh làm tối nền (**Overlay Dim**) để chữ và thanh âm lượng vẫn dễ nhìn, cùng 3 kiểu hiển thị: `Fill`, `Fit`, `Stretch` (ảnh chỉ nạp 1 lần nên không gây nặng máy).
+   - *Ví dụ:* Đặt ảnh nền tối giản ưa thích rồi kéo Dim lên khoảng 65% để vừa đẹp giao diện vừa nhìn rõ từng cột âm thanh.
+
+5. **Tiếng Việt dễ dùng, chú thích `( ! )` & Tab `Advanced`**
+   - Thêm ngôn ngữ **Tiếng Việt** giữ nguyên các từ kỹ thuật quen thuộc (`Bitrate`, `FPS`, `Replay Buffer`, `NVENC`...) để không bị rối.
+   - Rê chuột vào vòng tròn **`( ! )`** cạnh mỗi mục hoặc tên tab Settings để xem giải thích ngắn gọn xem nút đó dùng để làm gì.
+   - Tab **`Advanced`** cho phép chọn trực tiếp card xuất hình, Bitrate video/audio, Keyframe, `VBR`/`CBR`/`CQP`, độ ưu tiên tiến trình và bật log lỗi `encoder.log`.
 
 </details>
 
 <details open>
-<summary><b>🇬🇧 English — Added Custom Features</b></summary>
+<summary><b>🇬🇧 English — Performance Re-optimization & Custom Features</b></summary>
 
-1. **Startup, Close to Tray & Auto Instant Replay**
-   - **Start with Windows:** adds/removes `"<exe>" --minimized` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (no Admin required).
-   - **Close to tray & hidden launch:** clicking `X` hides to the system tray instead of exiting (use **Exit** in tray or `File` menu to quit); supports `--minimized` to launch straight into the tray without flashing the window.
-   - **Instant Replay on Startup:** optionally starts the Replay Buffer automatically on launch (including when hidden in tray) with up to **3 non-blocking retries** (2 s apart).
+This custom build is **re-optimized to keep CPU, RAM, and GPU overhead minimal while gaming with Replay Buffer active**, plus extra quality-of-life tools for everyday use:
 
-2. **Extended Instant Replay & Priority Win32 GDI Toast**
-   - Flexible buffer duration from **10 seconds to 15 minutes** (slider + numeric input).
-   - **Max RAM limit (MB)** with live estimated RAM usage based on duration + bitrate (safe for 8 GB systems).
-   - Custom **Replay folder** and **filename prefix** (default `Replay_`).
-   - **Clip saved pop-up:** single reusable pure Win32 `WS_POPUP` + GDI card on a dedicated thread (`WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT`, shown via `SW_SHOWNOACTIVATE`) — rounded dark card with circular **OBS Lite** badge + `now`, toggleable **light dark blur** or **solid opaque** background, **never steals game focus**, red border on error.
-   - **Dedicated `Replay Buffer` Settings Tab & AVD:** consolidates all Replay Buffer settings (including startup auto-launch) alongside **Quick-Save trailing seconds** and **Low-Disk Guard**; hovering any Settings tab shows an explanatory tooltip.
+### ⚡ Optimized for Gaming & Low Overhead
+- **Near-zero idle work in System Tray:** When minimized or hidden to the tray, Obs Lite pauses preview rendering, skips background window scans, and slows UI wakeups so your game keeps full CPU/GPU resources.
+- **Hardware GPU Encoding First:** Uses NVENC (NVIDIA), QuickSync (Intel), or AMF (AMD) with event-driven GPU sync (no CPU spin-polling loop per frame).
+- **Clear `GPU` / `CPU Encoder` Indicator:** Shows whether hardware encoding is active on the bottom bar and warns you immediately if it ever falls back to CPU software encoding.
+- **Fewer Texture Copies & Allocations:** Throttles redundant full-screen captures while hidden in the tray and reuses WASAPI audio buffers cleanly.
 
-6. **Discord-style `Clips` Tab & Lossless MP4 Trimmer**
-   - Switch between `Studio` and `Clips` right from the top bar.
-   - Folder-backed `Clips` library (`Today`, `All Clips`, `Favorites`, Search, Date/Sort filters, `NEW` badge, star favorites, quick open, delete confirmation).
-   - **Built-in Clip Trimmer:** scrubs video frames via Windows Media Foundation and stream-copies trimmed MP4 ranges in pure Rust (zero ffmpeg required, 100% lossless, save as copy or replace original).
+### 🛠️ Added Custom Features
 
-3. **Custom Background Image**
-   - Pick a local image (`.png`, `.jpg`, `.jpeg`, `.webp`) + **Clear** button to revert to the default Yami dark theme.
-   - **Overlay Dim** slider to keep text, buttons, and Audio Mixer readable.
-   - Display modes: **Fill (Cover)** / **Fit** / **Stretch**.
-   - Decoded and downscaled (max `1920px`) **once** and cached as an egui texture; never re-decoded per frame and never rendered while hidden in tray.
+1. **Clean Startup, Close-to-Tray & Auto Instant Replay**
+   - **Start with Windows:** Launches minimized straight to the system tray (`--minimized`) without flashing a window on screen.
+   - **Close to tray:** Clicking `X` hides to the tray instead of exiting (use **Exit** in tray or `File` to close completely).
+   - **Auto-start Replay Buffer:** Automatically turns on Replay Buffer at startup (with 3 gentle retries if audio/display isn't ready right after boot).
+   - *Example:* Turn on your PC and launch straight into a game — Obs Lite is already quietly waiting in the tray with Replay Buffer armed.
 
-4. **`Advanced` Settings Tab (wired directly to backend)**
-   - Includes a warning banner and **Reset to Defaults** button.
-   - **Video & Encoder:** encoder preference (`Auto` / `Intel QuickSync` / `NVIDIA NVENC` / `AMD AMF` / `Software`), Video Bitrate (Kbps, `0 = Auto`), Rate Control (`VBR` / `CBR` / `CQP`), Keyframe Interval (1–10s), Preset (`Low Latency` / `Balanced` / `Quality`), Target FPS (15–240), Output Resolution (`Native` / `1440p` / `1080p` / `720p`).
-   - **Audio:** Audio Bitrate (`128` / `160` / `192` / `256` / `320 kbps`; *Windows built-in AAC typically caps at 192 kbps and safely falls back if higher values are rejected*).
-   - **System & Performance:** Process Priority (`Normal` / `Above Normal` / `High`), **Auto-disable Preview when minimized / in tray** (on by default), and optional encoder diagnostics logging (`encoder.log`).
+2. **Flexible Instant Replay & Game-Safe Pop-up Notification**
+   - Set buffer length from **10 seconds to 15 minutes**, plus a **Max RAM limit** with live RAM estimate (great for 8 GB systems).
+   - Custom **Replay folder**, **filename prefix** (e.g. `Replay_`), **Quick-Save** (save only the last *N seconds* on hotkey), and **Low-Disk Guard**.
+   - **Sharp-corner Pop-up Toast:** Clean corner notification (4 corners, adjustable duration, toggleable soft blur or solid dark background, OBS Lite badge + `now`) that **never steals mouse/keyboard focus** in full-screen games (red border if saving fails).
+   - *Example:* Keep a 2-minute buffer capped at 350 MB RAM and Quick-Save set to 30 seconds — hit your hotkey mid-match and see a quick `"Clip saved"` toast without any alt-tab or stutter.
 
-5. **Vietnamese UI & `( ! )` Feature Tooltips (Win10 / Win11)**
-   - Added **Tiếng Việt** (`vi.rs`) localization while preserving technical/OBS terms in English.
-   - Added circular **`!`** info badges beside settings to explain each feature on hover.
-   - Consolidated duplicate FPS/Resolution controls into the `Video` tab and unified GDI text rendering (`TextOutW`) across `flash` and `replay_toast` for Win10/Win11 stability.
+3. **Built-in `Clips` Gallery, Favorite Lock & Lossless Trimmer**
+   - Switch between `Studio` and `Clips` from the top bar to browse recorded clips (`Today`, `All Clips`, `Favorites`, search by name).
+   - **Protected Favorites (★):** Starred clips cannot be deleted by accident in the app **or inside the Windows folder** until you unstar them.
+   - **Lossless Clip Trimmer:** Large easy-to-grab trim bar with **`[ Set Start`** / **`Set End ]`** quick buttons at the current frame; exports cleanly without re-encoding or needing external tools.
+   - *Example:* Saved a 2-minute clip when only the final 15 seconds mattered? Open `Clips` → click `Edit` → set the start point → export a crisp 15-second clip ready to share.
+
+4. **Custom Background Wallpaper**
+   - Pick any `.png`, `.jpg`, `.jpeg`, or `.webp` image with a **Clear** button, **Overlay Dim** slider for readability, and **Fill / Fit / Stretch** modes (loaded once into GPU texture, zero per-frame decoding).
+   - *Example:* Set a dark wallpaper and raise Overlay Dim to ~65% so your Audio Mixer bars stay easy to read.
+
+5. **Vietnamese UI, `( ! )` Help Badges & `Advanced` Tab**
+   - Full **Vietnamese** interface while keeping familiar OBS/video terms intact.
+   - Hover the **`( ! )`** badge beside settings or any Settings tab for a plain explanation of what each option does.
+   - **`Advanced`** tab with real backend controls: GPU encoder selection, Video/Audio Bitrate, Rate Control (`VBR`/`CBR`/`CQP`), Keyframe Interval, Preset, Process Priority, and `encoder.log` diagnostics.
 
 </details>
 
