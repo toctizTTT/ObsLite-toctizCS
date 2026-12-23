@@ -2,8 +2,9 @@
 //!
 //! Decodes and downscales a local image file (`.png`, `.jpg`, `.jpeg`, `.webp`) ONCE when
 //! selected or at startup, generates a low-res blurred copy ONCE via `image::imageops::fast_blur`,
-//! and falls back to a tiny cached ambient backdrop (`256x144`) when no custom image is set.
-//! Zero per-frame decoding, zero per-frame blur, and zero work while hidden in tray.
+//! and falls back to a tiny cached ambient backdrop (`256x144`) matched to the active `ThemePreset`.
+//! Zero per-frame decoding, zero per-frame blur, and skips panel blur overdraw when no custom
+//! wallpaper is active or when `glass_blur` is turned off.
 
 use std::path::{Path, PathBuf};
 
@@ -12,7 +13,7 @@ use eframe::egui::{
 };
 use image::imageops::FilterType;
 
-use crate::config::BackgroundMode;
+use crate::config::{BackgroundMode, ThemePreset};
 use crate::theme;
 
 /// Cap cached crisp wallpaper dimensions to keep RAM/VRAM light on 8 GB machines.
@@ -24,6 +25,7 @@ const BLUR_SIGMA: f32 = 10.0;
 #[derive(Default)]
 pub struct BackgroundCache {
     loaded_path: Option<PathBuf>,
+    loaded_theme: Option<ThemePreset>,
     texture: Option<TextureHandle>,
     blurred: Option<TextureHandle>,
     ambient: Option<TextureHandle>,
@@ -31,12 +33,16 @@ pub struct BackgroundCache {
 }
 
 impl BackgroundCache {
-    /// Ensures cached crisp, blurred, and ambient textures match `path`.
-    /// Does minimal work on unchanged frames (only ensures the tiny ambient texture once).
-    pub fn sync(&mut self, ctx: &egui::Context, path: Option<&Path>) {
-        if self.ambient.is_none() {
-            let ambient = theme::build_ambient_image();
-            self.ambient = Some(ctx.load_texture("spatial_ambient_bg", ambient, TextureOptions::LINEAR));
+    /// Ensures cached crisp, blurred, and ambient textures match `path` and `preset`.
+    /// Does nothing on frames where neither path nor theme changed.
+    pub fn sync(&mut self, ctx: &egui::Context, path: Option<&Path>, preset: ThemePreset) {
+        if self.ambient.is_none() || self.loaded_theme != Some(preset) {
+            let ambient = theme::build_ambient_image(preset);
+            match &mut self.ambient {
+                Some(tex) => tex.set(ambient, TextureOptions::LINEAR),
+                None => self.ambient = Some(ctx.load_texture("spatial_ambient_bg", ambient, TextureOptions::LINEAR)),
+            }
+            self.loaded_theme = Some(preset);
         }
         if self.loaded_path.as_deref() == path {
             return;
@@ -62,27 +68,22 @@ impl BackgroundCache {
         self.texture.is_some() || self.ambient.is_some()
     }
 
-    /// True only when a user-selected custom background image is loaded.
-    #[cfg(test)]
-    pub fn has_custom_texture(&self) -> bool {
-        self.texture.is_some()
-    }
-
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
     }
 
     /// Paints the active backdrop (custom image + dim overlay, or calm dark ambient gradient).
-    pub fn paint(&self, painter: &Painter, rect: Rect, mode: BackgroundMode, dim: f32) {
+    pub fn paint(&self, painter: &Painter, rect: Rect, mode: BackgroundMode, dim: f32, preset: ThemePreset) {
         if rect.width() <= 0.0 || rect.height() <= 0.0 {
             return;
         }
+        let pal = theme::palette(preset);
         if let Some(texture) = &self.texture {
             let img_size = texture.resolution_vec2();
             if img_size.x <= 0.0 || img_size.y <= 0.0 {
                 return;
             }
-            painter.rect_filled(rect, 0.0, theme::VOID_BG);
+            painter.rect_filled(rect, 0.0, pal.void_bg);
             let (target, uv) = fit_rect_and_uv(rect, img_size, mode);
             painter.image(texture.id(), target, uv, Color32::WHITE);
             let alpha = (dim.clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -90,7 +91,7 @@ impl BackgroundCache {
                 painter.rect_filled(
                     rect,
                     0.0,
-                    Color32::from_rgba_unmultiplied(theme::VOID_BG.r(), theme::VOID_BG.g(), theme::VOID_BG.b(), alpha),
+                    Color32::from_rgba_unmultiplied(pal.void_bg.r(), pal.void_bg.g(), pal.void_bg.b(), alpha),
                 );
             }
             return;
@@ -103,27 +104,34 @@ impl BackgroundCache {
                 return;
             }
         }
-        painter.rect_filled(rect, 0.0, theme::AMBIENT_TOP);
+        painter.rect_filled(rect, 0.0, pal.ambient_top);
     }
 
-    /// Returns `(texture_id, sub_uv)` sampling the pre-blurred backdrop directly behind `panel_rect`,
-    /// or `None` when not visible / `panel_rect` sits outside the image bounds (e.g. letterboxed `Fit`).
-    pub fn panel_blur_sample(&self, screen_rect: Rect, panel_rect: Rect, mode: BackgroundMode) -> Option<(TextureId, Rect)> {
-        if screen_rect.width() <= 0.0 || screen_rect.height() <= 0.0 || panel_rect.width() <= 0.0 || panel_rect.height() <= 0.0 {
+    /// Returns `(texture_id, sub_uv)` sampling the pre-blurred backdrop behind `panel_rect`.
+    /// Only draws the blurred texture layer when a custom background image is active AND
+    /// `glass_blur` is enabled, avoiding redundant GPU overdraw over the already smooth ambient.
+    pub fn panel_blur_sample(
+        &self,
+        screen_rect: Rect,
+        panel_rect: Rect,
+        mode: BackgroundMode,
+        glass_blur: bool,
+    ) -> Option<(TextureId, Rect)> {
+        if !glass_blur
+            || self.texture.is_none()
+            || screen_rect.width() <= 0.0
+            || screen_rect.height() <= 0.0
+            || panel_rect.width() <= 0.0
+            || panel_rect.height() <= 0.0
+        {
             return None;
         }
-        let (tex, eff_mode) = if let Some(b) = &self.blurred {
-            (b, mode)
-        } else if let Some(a) = &self.ambient {
-            (a, BackgroundMode::Fill)
-        } else {
-            return None;
-        };
+        let tex = self.blurred.as_ref()?;
         let img_size = tex.resolution_vec2();
         if img_size.x <= 0.0 || img_size.y <= 0.0 {
             return None;
         }
-        let (target, base_uv) = fit_rect_and_uv(screen_rect, img_size, eff_mode);
+        let (target, base_uv) = fit_rect_and_uv(screen_rect, img_size, mode);
         if !target.intersects(panel_rect) || target.width() <= 0.0 || target.height() <= 0.0 {
             return None;
         }
@@ -198,9 +206,11 @@ mod tests {
 
     #[test]
     fn ambient_and_invalid_background_cache_work_without_panic() {
-        let ambient = theme::build_ambient_image();
-        assert_eq!(ambient.resolution(), theme::AMBIENT_SIZE);
-        assert_eq!(ambient.as_raw().len(), theme::AMBIENT_SIZE[0] * theme::AMBIENT_SIZE[1] * 4);
+        for preset in ThemePreset::ALL {
+            let ambient = theme::build_ambient_image(preset);
+            assert_eq!(ambient.resolution(), theme::AMBIENT_SIZE);
+            assert_eq!(ambient.as_raw().len(), theme::AMBIENT_SIZE[0] * theme::AMBIENT_SIZE[1] * 4);
+        }
 
         let ctx = egui::Context::default();
         let mut cache = BackgroundCache::default();
@@ -208,25 +218,24 @@ mod tests {
         let panel = Rect::from_min_size(pos2(68.0, 36.0), egui::vec2(300.0, 220.0));
 
         let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
-            cache.sync(ui.ctx(), None);
+            cache.sync(ui.ctx(), None, ThemePreset::ObsidianFrost);
             assert!(cache.has_texture(), "ambient backdrop should be active");
-            assert!(!cache.has_custom_texture(), "no custom texture when path is None");
             assert!(cache.error().is_none());
-            cache.paint(ui.painter(), screen, BackgroundMode::Fill, 0.35);
-            let blur = cache.panel_blur_sample(screen, panel, BackgroundMode::Fill);
-            let (_, uv) = blur.expect("ambient blur sample should be produced");
-            assert!(uv.min.x >= 0.0 && uv.max.x <= 1.0 && uv.min.y >= 0.0 && uv.max.y <= 1.0);
-            theme::paint_glass_panel(ui.painter(), panel, 16, theme::CARD_TINT, theme::CARD_BORDER, blur, true);
+            cache.paint(ui.painter(), screen, BackgroundMode::Fill, 0.35, ThemePreset::ObsidianFrost);
+            // When no custom background is selected, panel blur is skipped (0% extra overdraw).
+            let blur = cache.panel_blur_sample(screen, panel, BackgroundMode::Fill, true);
+            assert!(blur.is_none());
+            let pal = theme::palette(ThemePreset::ObsidianFrost);
+            theme::paint_glass_panel(ui.painter(), panel, 16, pal.card_tint, theme::CARD_BORDER, blur, true);
         });
         out.textures_delta.clear();
 
         let missing = Path::new("Z:/definitely/missing/obsidian_glass_test_bg.png");
         let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
-            cache.sync(ui.ctx(), Some(missing));
+            cache.sync(ui.ctx(), Some(missing), ThemePreset::TwilightGlass);
             assert!(cache.error().is_some(), "missing file should record an error");
-            assert!(!cache.has_custom_texture());
             assert!(cache.has_texture(), "ambient fallback remains available after error");
-            cache.paint(ui.painter(), Rect::ZERO, BackgroundMode::Fit, 0.5);
+            cache.paint(ui.painter(), Rect::ZERO, BackgroundMode::Fit, 0.5, ThemePreset::TwilightGlass);
         });
         out.textures_delta.clear();
     }

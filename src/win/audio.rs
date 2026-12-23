@@ -133,6 +133,7 @@ fn stream(kind: InputKind, device_id: Option<&str>, shared: &InputShared, follow
 
     let mut raw: VecDeque<u8> = VecDeque::new();
     let mut raw_bytes: Vec<u8> = Vec::new();
+    let mut samples: Vec<f32> = Vec::new();
     let mut checked = Instant::now();
     let mut last_sound = Instant::now();
     while !shared.stopped() {
@@ -147,21 +148,27 @@ fn stream(kind: InputKind, device_id: Option<&str>, shared: &InputShared, follow
                 raw.range_mut(before..).for_each(|b| *b = 0);
             }
         }
+        let active = shared.is_active();
         let usable = raw.len() / 4 * 4;
         if usable > 0 {
             raw_bytes.clear();
             raw_bytes.extend(raw.drain(..usable));
-            let mut samples = Vec::with_capacity(usable / 4);
-            samples.extend(raw_bytes.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)));
-            shared.deliver(samples);
-            last_sound = Instant::now();
-        } else if last_sound.elapsed() >= Duration::from_millis(50) {
+            if active {
+                samples.clear();
+                samples.extend(raw_bytes.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)));
+                shared.deliver_slice(&mut samples);
+                last_sound = Instant::now();
+            } else {
+                shared.silent();
+            }
+        } else if !active || last_sound.elapsed() >= Duration::from_millis(50) {
             // Polled every 5 ms against 10 ms packets, half the polls find nothing: only a
             // longer wait is silence. Otherwise the meter dropped between packets and every
             // packet woke the window, about 100 times a second (as on Linux, after 50 ms).
             shared.silent();
         }
-        if follows_default && checked.elapsed() >= Duration::from_secs(1) {
+        let check_every = if active { Duration::from_secs(1) } else { Duration::from_secs(3) };
+        if follows_default && checked.elapsed() >= check_every {
             checked = Instant::now();
             let default = enumerator.get_default_device(direction(kind)).and_then(|d| d.get_id());
             if default.ok() != device_in_use {
@@ -173,12 +180,13 @@ fn stream(kind: InputKind, device_id: Option<&str>, shared: &InputShared, follow
             // looked for after 10 ms at the latest, as the desktop's is in silence, in case its
             // driver does not signal.
             Some(event) => {
-                let _ = event.wait_for_event(if kind == InputKind::Microphone { 10 } else { 20 });
+                let wait_ms = if !active { 50 } else if kind == InputKind::Microphone { 10 } else { 20 };
+                let _ = event.wait_for_event(wait_ms);
             }
             // Wait gently when neither recorded nor displayed in the tray; match 10 ms WASAPI blocks closely when active.
             None => {
-                let sleep_ms = if !shared.is_active() {
-                    20
+                let sleep_ms = if !active {
+                    50
                 } else if last_sound.elapsed() >= Duration::from_millis(50) {
                     10
                 } else {

@@ -416,6 +416,43 @@ impl RateControl {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub enum ThemePreset {
+    #[default]
+    ObsidianFrost,
+    TwilightGlass,
+    NordicSlate,
+    MatchaCarbon,
+    EspressoAmber,
+    ClassicYamiGlass,
+}
+
+impl ThemePreset {
+    pub const ALL: [Self; 6] = [
+        Self::ObsidianFrost,
+        Self::TwilightGlass,
+        Self::NordicSlate,
+        Self::MatchaCarbon,
+        Self::EspressoAmber,
+        Self::ClassicYamiGlass,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::ObsidianFrost => "Obsidian Frost",
+            Self::TwilightGlass => "Twilight Glass",
+            Self::NordicSlate => "Nordic Slate",
+            Self::MatchaCarbon => "Matcha Carbon",
+            Self::EspressoAmber => "Espresso Amber",
+            Self::ClassicYamiGlass => "Classic Yami Glass",
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 pub enum EncoderPreset {
     #[default]
     LowLatency,
@@ -735,6 +772,12 @@ pub struct Config {
     pub start_with_windows: bool,
     /// Automatically start the replay buffer after launch.
     pub auto_start_replay: bool,
+    /// Visual spatial glass theme preset.
+    #[serde(default)]
+    pub theme: ThemePreset,
+    /// Enable frosted background blur behind glass panels when a custom background is active.
+    #[serde(default = "default_true")]
+    pub glass_blur: bool,
     /// Optional custom background image path for the main UI.
     pub background_image: Option<PathBuf>,
     /// Dark overlay opacity over the custom background image (0.0 ..= 1.0).
@@ -824,6 +867,8 @@ impl Default for Config {
             favorite_clips: Vec::new(),
             start_with_windows: false,
             auto_start_replay: false,
+            theme: ThemePreset::ObsidianFrost,
+            glass_blur: true,
             background_image: None,
             background_dim: 0.72,
             background_mode: BackgroundMode::Fill,
@@ -1705,5 +1750,35 @@ mod tests {
         }
         let c = Config::default();
         assert_eq!(ReplayProfile::detect(&c), ReplayProfile::Custom);
+    }
+
+    #[test]
+    fn theme_presets_and_glass_blur_parse_with_legacy_json_compat() {
+        let d = Config::default();
+        assert_eq!(d.theme, ThemePreset::ObsidianFrost);
+        assert!(d.glass_blur);
+
+        // Legacy settings JSON missing `theme` and `glass_blur` falls back cleanly.
+        let legacy = Config::parse(r#"{"fps": 45, "replay_seconds": 30}"#).unwrap().within_range();
+        assert_eq!(legacy.fps, 45);
+        assert_eq!(legacy.replay_seconds, 30);
+        assert_eq!(legacy.theme, ThemePreset::ObsidianFrost);
+        assert!(legacy.glass_blur);
+
+        // Invalid `theme` string in hand-edited JSON only resets `theme`, keeping valid siblings.
+        let partial = Config::parse(r#"{"theme": "UnknownTheme", "glass_blur": false, "fps": 60}"#).unwrap().within_range();
+        assert_eq!(partial.theme, ThemePreset::ObsidianFrost);
+        assert!(!partial.glass_blur);
+        assert_eq!(partial.fps, 60);
+
+        for preset in ThemePreset::ALL {
+            let mut c = Config::default();
+            c.theme = preset;
+            c.glass_blur = false;
+            let json = serde_json::to_string(&c).unwrap();
+            let back = Config::parse(&json).unwrap().within_range();
+            assert_eq!(back.theme, preset);
+            assert!(!back.glass_blur);
+        }
     }
 }

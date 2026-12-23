@@ -387,4 +387,7 @@ pub const TEXT: &[(&str, &str)] = &[
     ("the graphics driver cannot convert the video: {}", "driver GPU không chuyển đổi được video: {}"),
     ("the GPU could not convert the picture", "GPU không chuyển đổi được khung hình"),
     ("this edition of Windows (N or KN) has no Media Foundation: install the Media Feature Pack in Settings > Optional features and restart", "phiên bản Windows này (N hoặc KN) thiếu Media Foundation: hãy cài Media Feature Pack trong Settings > Optional features rồi khởi động lại"),
+    ("Theme", "Theme giao diện"),
+    ("Glass Blur", "Làm mờ kính (Blur)"),
+    ("Blurs your custom background behind glass panels. Uncheck on entry iGPUs for maximum FPS.", "Làm mờ ảnh nền phía sau các khung kính. Bỏ chọn trên iGPU yếu để giữ FPS tối đa."),
 ];

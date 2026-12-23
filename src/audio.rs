@@ -157,23 +157,37 @@ impl InputShared {
     }
 
     /// Captured interleaved stereo samples, for the meter and the mixer (denoised if asked).
+    #[allow(dead_code)]
     pub(crate) fn deliver(&self, mut samples: Vec<f32>) {
+        self.deliver_slice(&mut samples);
+    }
+
+    /// Zero-allocation version of [`Self::deliver`] for backends that reuse a capture scratch buffer.
+    pub(crate) fn deliver_slice(&self, samples: &mut [f32]) {
         // A NaN or infinite sample would silence the whole mix in the limiter. Written without a
         // branch, so the compiler can check several samples at once.
-        for s in &mut samples {
+        for s in samples.iter_mut() {
             *s = if s.is_finite() { *s } else { 0.0 };
         }
+        let active = self.is_active();
+        let gain = self.gain();
+        let want_denoise = self.denoise.load(Ordering::Relaxed);
         let mut denoiser = self.denoiser.lock().unwrap();
-        if self.denoise.load(Ordering::Relaxed) {
-            samples = denoiser.get_or_insert_with(Denoiser::new).process(&samples);
+        let denoised = if want_denoise && active && gain > 0.0 {
+            Some(denoiser.get_or_insert_with(Denoiser::new).process(samples))
         } else {
-            *denoiser = None;
-        }
+            if !want_denoise {
+                *denoiser = None;
+            }
+            None
+        };
         drop(denoiser);
-        let (peak_l, peak_r) = samples.as_chunks::<2>().0.iter().fold((0f32, 0f32), |(pl, pr), &[l, r]| (pl.max(l.abs()), pr.max(r.abs())));
+        let out_samples: &[f32] = denoised.as_deref().unwrap_or(samples);
+        let (peak_l, peak_r) =
+            out_samples.as_chunks::<2>().0.iter().fold((0f32, 0f32), |(pl, pr), &[l, r]| (pl.max(l.abs()), pr.max(r.abs())));
         let peak = peak_l.max(peak_r);
         let mut buf = self.buffer.lock().unwrap();
-        buf.extend(samples);
+        buf.extend(out_samples.iter().copied());
         let excess = buf.len().saturating_sub(MAX_BUFFERED);
         buf.drain(..excess);
         drop(buf);
@@ -182,7 +196,7 @@ impl InputShared {
         let before = f32::from_bits(self.peak.swap(peak.to_bits(), Ordering::Relaxed));
         // Not `request_repaint`: egui answers an immediate request with two passes.
         if self.shown.load(Ordering::Relaxed)
-            && wakes(before, peak, self.gain())
+            && wakes(before, peak, gain)
             && let Some(ctx) = &self.repaint
         {
             ctx.request_repaint_after(Duration::from_millis(1));
@@ -954,5 +968,23 @@ mod tests {
         let mut limiter = Limiter::new();
         limiter.process(&mut out);
         assert_eq!(out, [0.0, 0.5, 0.5, 0.5]);
+    }
+
+    #[test]
+    fn rnnoise_is_skipped_while_muted_and_resumes_when_unmuted() {
+        let shared = InputShared::new(0.0, None);
+        shared.set_denoise(true);
+        shared.deliver(vec![0.25; 960]);
+        assert!(
+            shared.denoiser.lock().unwrap().is_none(),
+            "muted channel (gain == 0.0) must not instantiate or run RNNoise"
+        );
+
+        shared.set_gain(1.0);
+        shared.deliver(vec![0.25; 960]);
+        assert!(
+            shared.denoiser.lock().unwrap().is_some(),
+            "unmuted active channel must resume RNNoise processing"
+        );
     }
 }

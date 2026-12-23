@@ -709,10 +709,9 @@ impl Sink {
         shared.source_size.store((u64::from(full.0) << 32) | u64::from(full.1), Ordering::Relaxed);
         // Read once: shown again between two reads, a frame would be neither previewed nor marked stale.
         let hidden = shared.preview_hidden.load(Ordering::Relaxed);
-        // During active background capture (`record.is_some()` + `hidden`), throttle redundant
-        // WGC full-frame GPU copies to <=1 Hz unless a Screenshot explicitly asks for one.
+        // While hidden (e.g. Replay Buffer in tray), throttle WGC full-frame GPU copies to <=1 Hz
+        // unless a Screenshot explicitly asks for one.
         let need_last_frame = lasting
-            || self.flags.record.is_none()
             || !hidden
             || shared.snapshot_wanted.swap(false, Ordering::AcqRel)
             || self.last_copy_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(1));
@@ -1310,6 +1309,7 @@ mod tests {
         sink.frame(&device, &context, &make_texture([255, 0, 0, 255]), false).unwrap();
         assert_eq!(color().as_deref(), Some([0, 0, 255, 255].as_slice()));
         shared.preview_hidden.store(true, Ordering::Release);
+        sink.last_copy_at = None;
         sink.frame(&device, &context, &make_texture([0, 255, 0, 255]), false).unwrap();
         assert_eq!(color().as_deref(), Some([0, 0, 255, 255].as_slice()));
         shared.preview_hidden.store(false, Ordering::Release);

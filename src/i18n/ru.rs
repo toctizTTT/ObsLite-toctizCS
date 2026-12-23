@@ -387,4 +387,7 @@ pub const TEXT: &[(&str, &str)] = &[
     ("the graphics driver cannot convert the video: {}", "графический драйвер не может преобразовать видео: {}"),
     ("the GPU could not convert the picture", "GPU не смог преобразовать изображение"),
     ("this edition of Windows (N or KN) has no Media Foundation: install the Media Feature Pack in Settings > Optional features and restart", "в этом выпуске Windows (N или KN) нет Media Foundation: установите Media Feature Pack в разделе «Параметры > Дополнительные компоненты» и перезагрузите компьютер"),
+    ("Theme", "Тема"),
+    ("Glass Blur", "Размытие стекла"),
+    ("Blurs your custom background behind glass panels. Uncheck on entry iGPUs for maximum FPS.", "Размывает ваш фон за стеклянными панелями. Отключите на слабых встроенных GPU для максимального FPS."),
 ];

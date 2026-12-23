@@ -1,33 +1,39 @@
-//! Video frame & thumbnail decoding via Windows Media Foundation (`IMFSourceReader`).
+//! Video frame, thumbnail & smooth 30 FPS editor decoding via Windows Media Foundation.
 
 use std::mem::ManuallyDrop;
 use std::path::Path;
 
 use windows::Win32::Media::MediaFoundation::{
-    IMF2DBuffer2, IMFMediaType, IMFSourceReader, MF2DBuffer_LockFlags_Read, MF_MT_DEFAULT_STRIDE,
-    MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING,
-    MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_SOURCE_READERF_ENDOFSTREAM, MF_VERSION, MFCreateAttributes,
-    MFCreateMediaType, MFCreateSourceReaderFromURL, MFMediaType_Video, MFSTARTUP_FULL, MFShutdown,
-    MFStartup, MFVideoFormat_RGB32,
+    IMF2DBuffer2, IMFMediaType, IMFSample, IMFSourceReader, MF2DBuffer_LockFlags_Read,
+    MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE,
+    MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, MF_SOURCE_READER_FIRST_VIDEO_STREAM,
+    MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED, MF_SOURCE_READERF_ENDOFSTREAM, MF_VERSION,
+    MFCreateAttributes, MFCreateMediaType, MFCreateSourceReaderFromURL, MFMediaType_Video,
+    MFSTARTUP_FULL, MFShutdown, MFStartup, MFVideoFormat_RGB32,
 };
-use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0};
+use windows::Win32::System::Com::StructuredStorage::{
+    PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0,
+};
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::Win32::System::Variant::VT_I8;
 use windows::core::{GUID, HSTRING, Interface};
 
-struct MfGuard;
+/// Scoped Media Foundation initialization for a worker/player thread (start once, shutdown on drop).
+pub struct MfSession {
+    _private: (),
+}
 
-impl MfGuard {
-    unsafe fn start() -> Result<Self, String> {
+impl MfSession {
+    pub fn start() -> Result<Self, String> {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             MFStartup(MF_VERSION, MFSTARTUP_FULL).map_err(|e| format!("MFStartup: {e}"))?;
         }
-        Ok(Self)
+        Ok(Self { _private: () })
     }
 }
 
-impl Drop for MfGuard {
+impl Drop for MfSession {
     fn drop(&mut self) {
         unsafe {
             let _ = MFShutdown();
@@ -59,33 +65,91 @@ unsafe fn reader_video_layout(reader: &IMFSourceReader, stream: u32) -> Result<(
     }
 }
 
-fn downscale_bgra_to_rgba(src: &[u8], src_w: u32, src_h: u32, stride: isize, top_ptr_is_bottom: bool, max_width: u32) -> (u32, u32, Vec<u8>) {
+fn downscale_bgra_to_rgba(
+    src: &[u8],
+    src_w: u32,
+    src_h: u32,
+    stride: isize,
+    top_ptr_is_bottom: bool,
+    max_width: u32,
+) -> (u32, u32, Vec<u8>) {
     let target_w = src_w.min(max_width.max(32)).max(1);
     let target_h = ((u64::from(src_h) * u64::from(target_w)) / u64::from(src_w.max(1))).max(1) as u32;
-    let mut out = vec![0u8; target_w as usize * target_h as usize * 4];
-    for ty in 0..target_h {
-        let sy = ((u64::from(ty) * u64::from(src_h)) / u64::from(target_h)) as isize;
+    let sx_bytes: Vec<usize> = (0..target_w)
+        .map(|tx| (((u64::from(tx) * u64::from(src_w)) / u64::from(target_w)) as usize) * 4)
+        .collect();
+    let row_bytes = target_w as usize * 4;
+    let mut out = vec![0u8; row_bytes * target_h as usize];
+    for (ty, dst_row) in out.chunks_exact_mut(row_bytes).enumerate() {
+        let sy = ((u64::from(ty as u32) * u64::from(src_h)) / u64::from(target_h)) as isize;
         let row_idx = if top_ptr_is_bottom { src_h as isize - 1 - sy } else { sy };
         let row_off = (row_idx * stride) as usize;
-        for tx in 0..target_w {
-            let sx = ((u64::from(tx) * u64::from(src_w)) / u64::from(target_w)) as usize;
-            let p = row_off + sx * 4;
-            let dst = (ty as usize * target_w as usize + tx as usize) * 4;
-            if p + 3 < src.len() {
-                out[dst] = src[p + 2];
-                out[dst + 1] = src[p + 1];
-                out[dst + 2] = src[p];
-                out[dst + 3] = 255;
+        if row_off + src_w as usize * 4 > src.len() {
+            continue;
+        }
+        let src_row = &src[row_off..];
+        for (dst_px, &sx) in dst_row.chunks_exact_mut(4).zip(&sx_bytes) {
+            if sx + 3 < src_row.len() {
+                dst_px[0] = src_row[sx + 2];
+                dst_px[1] = src_row[sx + 1];
+                dst_px[2] = src_row[sx];
+                dst_px[3] = 255;
             }
         }
     }
     (target_w, target_h, out)
 }
 
-/// Decodes one video frame near `at_ms` from an MP4 file as RGBA8, scaled to at most `max_width`.
-pub fn decode_frame_rgba(path: &Path, at_ms: u64, max_width: u32) -> Result<(u32, u32, Vec<u8>), String> {
+unsafe fn extract_sample_rgba(
+    sample: &IMFSample,
+    width: u32,
+    height: u32,
+    stride: i32,
+    max_width: u32,
+) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
     unsafe {
-        let _guard = MfGuard::start()?;
+        let buffer = sample.ConvertToContiguousBuffer().map_err(|e| format!("ContiguousBuffer: {e}"))?;
+        if let Ok(two_d) = buffer.cast::<IMF2DBuffer2>() {
+            let (mut scan0, mut pitch, mut start, mut length) = (std::ptr::null_mut(), 0i32, std::ptr::null_mut(), 0u32);
+            two_d
+                .Lock2DSize(MF2DBuffer_LockFlags_Read, &mut scan0, &mut pitch, &mut start, &mut length)
+                .map_err(|e| format!("Lock2DSize: {e}"))?;
+            let slice = std::slice::from_raw_parts(start, length as usize);
+            let top_off = scan0.offset_from(start);
+            let res = if pitch >= 0 && top_off >= 0 && top_off as usize + (pitch as usize) * height as usize <= slice.len() {
+                Some(downscale_bgra_to_rgba(&slice[top_off as usize..], width, height, pitch as isize, false, max_width))
+            } else if pitch < 0 {
+                let abs_pitch = pitch.unsigned_abs() as isize;
+                let bottom_off = top_off - abs_pitch * (height as isize - 1);
+                if bottom_off >= 0 && (top_off as usize) + width as usize * 4 <= slice.len() {
+                    Some(downscale_bgra_to_rgba(&slice[bottom_off as usize..], width, height, abs_pitch, true, max_width))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let _ = two_d.Unlock2D();
+            Ok(res)
+        } else {
+            let (mut data, mut length) = (std::ptr::null_mut(), 0u32);
+            buffer.Lock(&mut data, None, Some(&mut length)).map_err(|e| format!("Lock buffer: {e}"))?;
+            let abs_stride = stride.unsigned_abs().max(width * 4) as usize;
+            let needed = abs_stride * height as usize;
+            let frame = if (length as usize) >= needed {
+                let slice = std::slice::from_raw_parts(data, length as usize);
+                Some(downscale_bgra_to_rgba(slice, width, height, abs_stride as isize, stride < 0, max_width))
+            } else {
+                None
+            };
+            let _ = buffer.Unlock();
+            Ok(frame)
+        }
+    }
+}
+
+unsafe fn open_source_reader(path: &Path) -> Result<(IMFSourceReader, u32, u32, i32), String> {
+    unsafe {
         let mut attrs = None;
         MFCreateAttributes(&mut attrs, 1).map_err(|e| format!("MFCreateAttributes: {e}"))?;
         let attrs = attrs.ok_or_else(|| "MFCreateAttributes returned null".to_owned())?;
@@ -108,59 +172,137 @@ pub fn decode_frame_rgba(path: &Path, at_ms: u64, max_width: u32) -> Result<(u32
         if width == 0 || height == 0 {
             return Err("clip video dimensions are zero".into());
         }
+        Ok((reader, width, height, stride))
+    }
+}
 
+/// Persistent single-file Media Foundation reader for smooth 24–30 FPS Clip Editor playback & seeking.
+/// Dropping this struct closes `IMFSourceReader` and releases the Windows file handle immediately.
+pub struct PersistentClipReader {
+    _mf: MfSession,
+    reader: IMFSourceReader,
+    width: u32,
+    height: u32,
+    stride: i32,
+    max_width: u32,
+    last_emitted_ms: Option<u64>,
+}
+
+impl PersistentClipReader {
+    pub fn open(path: &Path, max_width: u32) -> Result<Self, String> {
+        let mf = MfSession::start()?;
+        let (reader, width, height, stride) = unsafe { open_source_reader(path)? };
+        Ok(Self {
+            _mf: mf,
+            reader,
+            width,
+            height,
+            stride,
+            max_width,
+            last_emitted_ms: None,
+        })
+    }
+
+    /// Reads the next sequential frame paced to ~30 FPS (skipping pixel lock/downscale on intermediate
+    /// frames closer than 28 ms apart on 60+ FPS sources). Returns `Ok(None)` at end of stream.
+    pub fn next_frame_paced(&mut self) -> Result<Option<(u32, u32, u64, Vec<u8>)>, String> {
+        let stream = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+        unsafe {
+            for _ in 0..96 {
+                let (mut flags, mut ts_hns, mut sample) = (0u32, 0i64, None);
+                self.reader
+                    .ReadSample(stream, 0, None, Some(&mut flags), Some(&mut ts_hns), Some(&mut sample))
+                    .map_err(|e| format!("ReadSample: {e}"))?;
+                if flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32 != 0
+                    && let Ok(layout) = reader_video_layout(&self.reader, stream)
+                {
+                    (self.width, self.height, self.stride) = layout;
+                }
+                let eos = flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0;
+                if let Some(sample) = sample {
+                    let ts_ms = (ts_hns.max(0) / 10_000) as u64;
+                    if !eos && self.last_emitted_ms.is_some_and(|prev| ts_ms < prev.saturating_add(28)) {
+                        continue;
+                    }
+                    if let Some((w, h, rgba)) = extract_sample_rgba(&sample, self.width, self.height, self.stride, self.max_width)? {
+                        self.last_emitted_ms = Some(ts_ms);
+                        return Ok(Some((w, h, ts_ms, rgba)));
+                    }
+                }
+                if eos {
+                    return Ok(None);
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Seeks cleanly on the open reader.
+    /// - `exact == false` (dragging): returns the very first decoded frame after keyframe seek for instant response.
+    /// - `exact == true` (click / drop / step): advances without pixel conversion until `ts_ms >= target_ms`.
+    pub fn seek_frame(&mut self, target_ms: u64, exact: bool) -> Result<(u32, u32, u64, Vec<u8>), String> {
+        let stream = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+        self.last_emitted_ms = None;
+        unsafe {
+            let pos = prop_i64(i64::try_from(target_ms).unwrap_or(i64::MAX).saturating_mul(10_000));
+            let _ = self.reader.SetCurrentPosition(&GUID::zeroed(), &pos);
+
+            let mut best: Option<(u64, IMFSample)> = None;
+            for _ in 0..64 {
+                let (mut flags, mut ts_hns, mut sample) = (0u32, 0i64, None);
+                self.reader
+                    .ReadSample(stream, 0, None, Some(&mut flags), Some(&mut ts_hns), Some(&mut sample))
+                    .map_err(|e| format!("ReadSample: {e}"))?;
+                if flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32 != 0
+                    && let Ok(layout) = reader_video_layout(&self.reader, stream)
+                {
+                    (self.width, self.height, self.stride) = layout;
+                }
+                let eos = flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0;
+                if let Some(sample) = sample {
+                    let ts_ms = (ts_hns.max(0) / 10_000) as u64;
+                    best = Some((ts_ms, sample));
+                    if !exact || ts_ms >= target_ms || eos {
+                        break;
+                    }
+                } else if eos {
+                    break;
+                }
+            }
+            if let Some((ts_ms, sample)) = best
+                && let Some((w, h, rgba)) = extract_sample_rgba(&sample, self.width, self.height, self.stride, self.max_width)?
+            {
+                self.last_emitted_ms = Some(ts_ms);
+                return Ok((w, h, ts_ms, rgba));
+            }
+        }
+        Err("no decoded video frame available".into())
+    }
+}
+
+/// Decodes one video frame near `at_ms` reusing an existing `MfSession` (for thumbnail worker).
+pub fn decode_frame_rgba_with_session(_session: &MfSession, path: &Path, at_ms: u64, max_width: u32) -> Result<(u32, u32, Vec<u8>), String> {
+    unsafe {
+        let (reader, mut width, mut height, mut stride) = open_source_reader(path)?;
+        let stream = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
         if at_ms > 0 {
             let pos = prop_i64(i64::try_from(at_ms).unwrap_or(i64::MAX).saturating_mul(10_000));
             let _ = reader.SetCurrentPosition(&GUID::zeroed(), &pos);
         }
-
         for _ in 0..48 {
             let (mut flags, mut sample) = (0u32, None);
             reader
                 .ReadSample(stream, 0, None, Some(&mut flags), None, Some(&mut sample))
                 .map_err(|e| format!("ReadSample: {e}"))?;
-            if let Some(sample) = sample {
-                let buffer = sample.ConvertToContiguousBuffer().map_err(|e| format!("ContiguousBuffer: {e}"))?;
-                if let Ok(two_d) = buffer.cast::<IMF2DBuffer2>() {
-                    let (mut scan0, mut pitch, mut start, mut length) = (std::ptr::null_mut(), 0i32, std::ptr::null_mut(), 0u32);
-                    two_d
-                        .Lock2DSize(MF2DBuffer_LockFlags_Read, &mut scan0, &mut pitch, &mut start, &mut length)
-                        .map_err(|e| format!("Lock2DSize: {e}"))?;
-                    let slice = std::slice::from_raw_parts(start, length as usize);
-                    let top_off = scan0.offset_from(start);
-                    let res = if pitch >= 0 && top_off >= 0 && top_off as usize + (pitch as usize) * height as usize <= slice.len() {
-                        Some(downscale_bgra_to_rgba(&slice[top_off as usize..], width, height, pitch as isize, false, max_width))
-                    } else if pitch < 0 {
-                        let abs_pitch = pitch.unsigned_abs() as isize;
-                        let bottom_off = top_off - abs_pitch * (height as isize - 1);
-                        if bottom_off >= 0 && (top_off as usize) + width as usize * 4 <= slice.len() {
-                            Some(downscale_bgra_to_rgba(&slice[bottom_off as usize..], width, height, abs_pitch, true, max_width))
-                        } else {
-                            None
-                        }
-                    } else {
-                        None
-                    };
-                    let _ = two_d.Unlock2D();
-                    if let Some(frame) = res {
-                        return Ok(frame);
-                    }
-                } else {
-                    let (mut data, mut length) = (std::ptr::null_mut(), 0u32);
-                    buffer.Lock(&mut data, None, Some(&mut length)).map_err(|e| format!("Lock buffer: {e}"))?;
-                    let abs_stride = stride.unsigned_abs().max(width * 4) as usize;
-                    let needed = abs_stride * height as usize;
-                    let frame = if (length as usize) >= needed {
-                        let slice = std::slice::from_raw_parts(data, length as usize);
-                        Some(downscale_bgra_to_rgba(slice, width, height, abs_stride as isize, stride < 0, max_width))
-                    } else {
-                        None
-                    };
-                    let _ = buffer.Unlock();
-                    if let Some(frame) = frame {
-                        return Ok(frame);
-                    }
-                }
+            if flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32 != 0
+                && let Ok(layout) = reader_video_layout(&reader, stream)
+            {
+                (width, height, stride) = layout;
+            }
+            if let Some(sample) = sample
+                && let Some(frame) = extract_sample_rgba(&sample, width, height, stride, max_width)?
+            {
+                return Ok(frame);
             }
             if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
                 break;

@@ -387,4 +387,7 @@ pub const TEXT: &[(&str, &str)] = &[
     ("the graphics driver cannot convert the video: {}", "グラフィックドライバーが映像を変換できません: {}"),
     ("the GPU could not convert the picture", "GPU が画像を変換できませんでした"),
     ("this edition of Windows (N or KN) has no Media Foundation: install the Media Feature Pack in Settings > Optional features and restart", "このエディションの Windows (N または KN) には Media Foundation がありません。[設定] > [オプション機能] で Media Feature Pack をインストールし、再起動してください"),
+    ("Theme", "テーマ"),
+    ("Glass Blur", "グラスブラー"),
+    ("Blurs your custom background behind glass panels. Uncheck on entry iGPUs for maximum FPS.", "カスタム背景をガラスパネルの背後でぼかします。エントリー向け iGPU で最大 FPS を優先する場合はオフにしてください。"),
 ];

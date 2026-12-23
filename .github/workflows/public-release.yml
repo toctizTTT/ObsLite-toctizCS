@@ -1,0 +1,86 @@
+name: Public Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Release tag (e.g. v1.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Windows Release (x64)
+    runs-on: windows-latest
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run unit tests
+        run: cargo test --locked
+
+      - name: Build release binary
+        run: cargo build --locked --release
+
+      - name: Verify static CRT linkage
+        shell: pwsh
+        run: ./installer/check-runtime.ps1
+
+      - name: Package release assets
+        id: pkg
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag_name }}" } else { "${{ github.ref_name }}" }
+          if (-not $tag) { throw "Missing tag name" }
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $exeOut = "dist/obs-lite-windows-x64.exe"
+          Copy-Item target/release/obs-lite.exe $exeOut -Force
+          $stage = Join-Path $env:RUNNER_TEMP "portable-$tag"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item target/release/obs-lite.exe (Join-Path $stage "obs-lite.exe") -Force
+          Copy-Item LICENSE (Join-Path $stage "LICENSE") -Force
+          $zipOut = "dist/obs-lite-$tag-windows-x64-portable.zip"
+          Compress-Archive -Path "$stage/*" -DestinationPath $zipOut -Force
+          $hashes = Get-FileHash $exeOut, $zipOut -Algorithm SHA256 | ForEach-Object {
+            "$($_.Hash.ToLowerInvariant())  $(Split-Path -Leaf $_.Path)"
+          }
+          $hashes | Out-File -FilePath dist/SHA256SUMS.txt -Encoding ascii
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "zip=$zipOut" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ steps.pkg.outputs.tag }}"
+          $zip = "${{ steps.pkg.outputs.zip }}"
+          $notes = @(
+            "## Obs Lite $tag (Windows x64)"
+            ""
+            "- **Spatial Glass UI** with 6 built-in themes (Obsidian Frost, Twilight Glass, Nordic Slate, Matcha Carbon, Espresso Amber, Classic Yami Glass) + optional Glass Blur toggle"
+            "- **Smooth 30 FPS Clip Editor** with persistent Media Foundation reader, instant timeline scrub, Space / Arrow shortcuts, and safe lossless MP4 trim"
+            "- **Low-overhead Tray & Idle mode**: pauses idle preview/webcam & skips RNNoise when muted for Intel HD iGPUs and 8 GB laptops"
+            "- Single self-contained executable (obs-lite-windows-x64.exe), zero external runtime dependencies (check-runtime.ps1 verified)"
+          ) -join "`n"
+          $exists = $false
+          try {
+            gh release view $tag 2>$null | Out-Null
+            if ($LASTEXITCODE -eq 0) { $exists = $true }
+          } catch {}
+          if ($exists) {
+            gh release upload $tag dist/obs-lite-windows-x64.exe $zip dist/SHA256SUMS.txt --clobber
+          } else {
+            gh release create $tag dist/obs-lite-windows-x64.exe $zip dist/SHA256SUMS.txt --target "${{ github.sha }}" --title "Obs Lite $tag (Windows x64)" --notes $notes
+          }

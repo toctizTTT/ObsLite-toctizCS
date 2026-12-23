@@ -373,15 +373,16 @@ impl<M: Muxer> Outputs<M> {
                 Some(_) if !paused => self.write_file(false, &packet),
                 // Resuming: kept for the keyframe the file goes on at.
                 Some(_) => self.pending_audio.push_back(packet.clone()),
-                None => {
+                None if self.path.is_some() => {
                     self.pending_audio.push_back(packet.clone());
                     // Without a recording waiting for its keyframe, a second is plenty.
-                    if self.path.is_none() || self.error.is_some() {
+                    if self.error.is_some() {
                         while self.pending_audio.front().is_some_and(|p| p.time < packet.time - TICKS_PER_SECOND) {
                             self.pending_audio.pop_front();
                         }
                     }
                 }
+                None => {}
             }
             if let Some(ring) = &mut self.replay {
                 ring.push_audio(packet);

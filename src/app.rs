@@ -25,28 +25,31 @@ use crate::clips::{ClipsAction, ClipsState};
 use crate::platform::encoder::{Encoder, Outputs, PendingFile};
 use crate::config::{
     AUDIO_BITRATES_KBPS, BackgroundMode, Config, EncoderPreference, EncoderPreset, HOTKEY_ACTIONS, Hotkeys, MAX_VOLUME,
-    ProcessPriority, Quality, RateControl, Region, ReplayProfile, Resolution, SECONDS_MOVE_UP, ToastCorner, WindowPlace,
-    estimate_replay_ram_mb, sanitize_replay_prefix,
+    ProcessPriority, Quality, RateControl, Region, ReplayProfile, Resolution, SECONDS_MOVE_UP, ThemePreset, ToastCorner,
+    WindowPlace, estimate_replay_ram_mb, sanitize_replay_prefix,
 };
 use crate::hotkeys::{self, Binding, GlobalHotkeys};
 use crate::i18n::{self, Language, tr};
 use crate::tray::{Tray, TrayCommand, TrayState};
 use crate::theme::{
-    self, ACCENT as PRIMARY, ACCENT_LIGHT as PRIMARY_LIGHT, ACCENT_SOFT, BAR_TINT, CARD_BORDER,
-    CARD_BORDER_HOVER, CARD_HEAD_SOLID, CARD_HEAD_TINT, CARD_RADIUS, CARD_SOLID, CARD_TINT, CONTROL_RADIUS,
-    GREEN, GREEN_DIM, GREY1, GREY3, MODAL_RADIUS, MODAL_SOLID, MODAL_TINT, PILL_BTN, PILL_BTN_HOVER,
-    RAIL_RADIUS, RAIL_SOLID, RAIL_TINT, RECORDING, RED, RED_DIM, ROW, ROW_HOVER, SPECULAR_RIM,
-    TEXT_MAIN as TEXT_LIGHT, TEXT_SUB as TEXT_MUTED, WELL_BORDER, WELL_FILL, YELLOW, YELLOW_DIM,
+    self, CARD_BORDER, CARD_BORDER_HOVER, CARD_RADIUS, CONTROL_RADIUS, GREEN, GREEN_DIM, MODAL_RADIUS, PILL_BTN,
+    PILL_BTN_HOVER, RAIL_RADIUS, RECORDING, RED, RED_DIM, SPECULAR_RIM, ThemePalette, WELL_BORDER, YELLOW, YELLOW_DIM,
 };
 use crate::update;
 
 const DOCK_HEIGHT: f32 = 240.0;
 const RAIL_PANEL_WIDTH: f32 = 60.0;
 
-const GREY4: Color32 = Color32::from_rgb(0x32, 0x2F, 0x4A);
-const GREY6: Color32 = Color32::from_rgb(0x26, 0x23, 0x3A);
-const GREY7: Color32 = theme::MODAL_SOLID;
-const GREY8: Color32 = theme::VOID_BG;
+// Fallback semantic palette constants used only by small self-contained helpers without Config context.
+const DEFAULT_PAL: ThemePalette = theme::palette(ThemePreset::ObsidianFrost);
+const GREY1: Color32 = DEFAULT_PAL.grey1;
+const GREY3: Color32 = DEFAULT_PAL.grey3;
+const GREY4: Color32 = DEFAULT_PAL.widget_inactive;
+const GREY6: Color32 = DEFAULT_PAL.btn_dark;
+const GREY7: Color32 = DEFAULT_PAL.modal_solid;
+const PRIMARY_LIGHT: Color32 = DEFAULT_PAL.accent_light;
+const TEXT_MUTED: Color32 = DEFAULT_PAL.text_sub;
+const TEXT_LIGHT: Color32 = DEFAULT_PAL.text_main;
 /// The font family of titles: Segoe UI Semibold on Windows, the normal font elsewhere.
 const TITLE_FONT: &str = "title";
 
@@ -412,7 +415,7 @@ impl App {
         // In the background: otherwise the first recording would start more than a second late.
         #[cfg(windows)]
         crate::platform::encoder::list_hardware_encoders_early();
-        apply_theme(&cc.egui_ctx);
+        apply_theme_preset(&cc.egui_ctx, config.theme);
         let font_warning = apply_language(&cc.egui_ctx, config.language, crate::platform::sys::ui_fonts(), crate::platform::sys::cjk_font);
         let actions = Arc::new(Mutex::new(Vec::new()));
         let bound_actions: Arc<Mutex<Vec<Action>>> = Arc::default();
@@ -539,7 +542,7 @@ impl App {
             cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
             cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
         } else {
-            app.bg.sync(&cc.egui_ctx, app.config.background_image.as_deref());
+            app.bg.sync(&cc.egui_ctx, app.config.background_image.as_deref(), app.config.theme);
         }
         // The Run entry holds the path of the exe when the switch was turned on: a moved or
         // renamed copy would otherwise never start with Windows again.
@@ -573,8 +576,10 @@ impl App {
         #[cfg(target_os = "macos")]
         capture::set_listing_repaint(cc.egui_ctx.clone());
         app.pick_saved_source();
-        app.restart_preview(&cc.egui_ctx);
-        app.restart_camera(&cc.egui_ctx);
+        if !(start_minimized && app.config.auto_disable_preview_in_tray) {
+            app.restart_preview(&cc.egui_ctx);
+            app.restart_camera(&cc.egui_ctx);
+        }
         app.bind_hotkeys();
         if let Some(e) = hotkey_error {
             app.set_status(tr!("Atajos globales no disponibles: {}", "Global hotkeys unavailable: {}", e), None, true);
@@ -1346,8 +1351,8 @@ impl App {
         if mic_stale {
             self.restart_input(InputKind::Microphone);
         }
-        // A camera that stopped (unplugged, say) may be back.
-        if self.camera.as_ref().is_some_and(|c| c.shared.ended()) {
+        // A camera that stopped (unplugged, say) or was paused while hidden may need restarting.
+        if self.config.camera.is_some() && self.camera.as_ref().is_none_or(|c| c.shared.ended()) {
             self.restart_camera(ctx);
         }
         // A game that just changed between full screen and a window closed the one selected: the new
@@ -1600,16 +1605,45 @@ impl App {
         if matches!(self.rec, RecState::Saving(_)) {
             return self.wait_until_saved();
         }
-        let Some(session) = self.active_session().or(self.preview.as_ref()) else {
-            return self.set_status(tr!("Añade una fuente con el botón + del panel Fuentes.", "Add a source with the + button in the Sources dock."), None, true);
-        };
         if let Some(problem) = self.output_dir_problem() {
             return self.set_status(problem, None, true);
         }
-        let (mut width, mut height, mut rgba) = match session.snapshot() {
+        let mut one_shot: Option<Session> = None;
+        let (session, snapshot_result) = if let Some(session) = self.active_session().or(self.preview.as_ref()) {
+            (session, session.snapshot())
+        } else if let Some(source) = self.selected {
+            let opts = SessionOptions {
+                source,
+                fps: self.config.preview_fps,
+                cursor: self.config.cursor,
+                preview_fps: self.config.preview_fps,
+                record: None,
+            };
+            match Session::start(opts, None) {
+                Ok(s) => {
+                    one_shot = Some(s);
+                    let s_ref = one_shot.as_ref().expect("set above");
+                    let deadline = Instant::now() + Duration::from_millis(500);
+                    let mut res = s_ref.snapshot();
+                    while res.is_err() && Instant::now() < deadline {
+                        thread::sleep(Duration::from_millis(15));
+                        res = s_ref.snapshot();
+                    }
+                    (s_ref, res)
+                }
+                Err(e) => {
+                    return self.set_status(tr!("No se pudo hacer la captura: {}", "Could not take the screenshot: {}", e), None, true);
+                }
+            }
+        } else {
+            return self.set_status(tr!("Añade una fuente con el botón + del panel Fuentes.", "Add a source with the + button in the Sources dock."), None, true);
+        };
+        let (mut width, mut height, mut rgba) = match snapshot_result {
             Ok(image) => image,
             Err(e) => return self.set_status(tr!("No se pudo hacer la captura: {}", "Could not take the screenshot: {}", e), None, true),
         };
+        let stretch = self.stretch_applies(Some(session), Some((width, height)));
+        drop(one_shot);
         let area = match capture::recorded_area(self.config.region, (width, height)) {
             Ok(area) => area,
             Err(e) => return self.set_status(tr!("No se pudo hacer la captura: {}", "Could not take the screenshot: {}", e), None, true),
@@ -1624,7 +1658,7 @@ impl App {
         // crop the snapshot to the recorded size first, or the resize would resample
         // the whole picture and blur it. A source under 2 pixels on a side has nothing left
         // after that crop, so it is saved as it is.
-        if width >= 2 && height >= 2 && self.stretch_applies(Some(session), Some((width, height))) {
+        if width >= 2 && height >= 2 && stretch {
             let even = (width & !1, height & !1);
             if (width, height) != even {
                 rgba = capture::crop_rgba(&rgba, width, Region { x: 0, y: 0, width: even.0, height: even.1 });
@@ -2040,6 +2074,8 @@ impl App {
         c.replay_low_disk_guard_mb = new.replay_low_disk_guard_mb.min(50_000);
         c.start_with_windows = new.start_with_windows;
         c.auto_start_replay = new.auto_start_replay;
+        c.theme = new.theme;
+        c.glass_blur = new.glass_blur;
         c.background_image = new.background_image.filter(|p| p.is_absolute());
         c.background_dim = new.background_dim.clamp(0.0, 1.0);
         c.background_mode = new.background_mode;
@@ -2100,8 +2136,11 @@ impl App {
         if old.process_priority != self.config.process_priority {
             let _ = crate::platform::sys::set_process_priority(self.config.process_priority);
         }
-        if old.background_image != self.config.background_image {
-            self.bg.sync(&self.ctx, self.config.background_image.as_deref());
+        if old.theme != self.config.theme {
+            apply_theme_preset(&self.ctx, self.config.theme);
+            self.bg.sync(&self.ctx, self.config.background_image.as_deref(), self.config.theme);
+        } else if old.background_image != self.config.background_image {
+            self.bg.sync(&self.ctx, self.config.background_image.as_deref(), self.config.theme);
             if let Some(e) = self.bg.error().map(str::to_owned) {
                 self.set_status(tr!("No se pudo cargar la imagen de fondo: {}", "Could not load background image: {}", e), None, true);
             }
@@ -2231,6 +2270,7 @@ impl App {
                 ui.separator();
                 ui.label(RichText::new(concat!("Obs Lite ", env!("CARGO_PKG_VERSION"))).small().color(TEXT_MUTED));
             });
+            let pal = theme::palette(self.config.theme);
             ui.add_space(6.0);
             let workspace_name = if self.workspace == WorkspaceTab::Clips {
                 tr!("Clips", "Clips")
@@ -2243,7 +2283,7 @@ impl App {
                 .corner_radius(10)
                 .inner_margin(Margin::symmetric(9, 2))
                 .show(ui, |ui| {
-                    ui.label(RichText::new(workspace_name).small().strong().color(TEXT_LIGHT));
+                    ui.label(RichText::new(workspace_name).small().strong().color(pal.text_main));
                 });
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -2263,8 +2303,8 @@ impl App {
                         });
                 } else if self.is_replaying() {
                     egui::Frame::new()
-                        .fill(ACCENT_SOFT)
-                        .stroke(Stroke::new(1.0, PRIMARY))
+                        .fill(pal.accent_soft)
+                        .stroke(Stroke::new(1.0, pal.accent))
                         .corner_radius(10)
                         .inner_margin(Margin::symmetric(9, 2))
                         .show(ui, |ui| {
@@ -2272,7 +2312,7 @@ impl App {
                                 ui.spacing_mut().item_spacing.x = 5.0;
                                 let (dot, _) = ui.allocate_exact_size(vec2(7.0, 7.0), Sense::hover());
                                 ui.painter().circle_filled(dot.center(), 3.2, GREEN);
-                                ui.label(RichText::new("Replay Buffer").small().strong().color(TEXT_LIGHT));
+                                ui.label(RichText::new("Replay Buffer").small().strong().color(pal.text_main));
                             });
                         });
                 }
@@ -2280,7 +2320,7 @@ impl App {
         });
     }
 
-    fn left_rail(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, clips_badge: usize, frosted: bool) {
+    fn left_rail(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, clips_badge: usize, frosted: bool, pal: ThemePalette) {
         let panel_rect = ui.available_rect_before_wrap();
         let pill_rect = Rect::from_min_max(
             pos2(panel_rect.left() + 8.0, panel_rect.top() + 8.0),
@@ -2288,11 +2328,11 @@ impl App {
         );
         let screen = ctx.content_rect();
         let blur = if frosted {
-            self.bg.panel_blur_sample(screen, pill_rect, self.config.background_mode)
+            self.bg.panel_blur_sample(screen, pill_rect, self.config.background_mode, self.config.glass_blur)
         } else {
             None
         };
-        let fill = if frosted { RAIL_TINT } else { RAIL_SOLID };
+        let fill = if frosted { pal.rail_tint } else { pal.rail_solid };
         theme::paint_glass_panel(ui.painter(), pill_rect, CornerRadius::same(RAIL_RADIUS), fill, SPECULAR_RIM, blur, true);
 
         let studio_tip = tr!(
@@ -2307,14 +2347,14 @@ impl App {
         ui.scope_builder(egui::UiBuilder::new().max_rect(pill_rect.shrink2(vec2(3.0, 8.0))), |ui| {
             ui.with_layout(Layout::top_down(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
-                if rail_icon_button(ui, RailIcon::Studio, self.workspace == WorkspaceTab::Studio, 0)
+                if rail_icon_button(ui, RailIcon::Studio, self.workspace == WorkspaceTab::Studio, 0, pal)
                     .on_hover_text(format!("{}\n{studio_tip}", tr!("Estudio", "Studio")))
                     .clicked()
                 {
                     self.workspace = WorkspaceTab::Studio;
                     self.clips.release_textures();
                 }
-                if rail_icon_button(ui, RailIcon::Clips, self.workspace == WorkspaceTab::Clips, clips_badge)
+                if rail_icon_button(ui, RailIcon::Clips, self.workspace == WorkspaceTab::Clips, clips_badge, pal)
                     .on_hover_text(format!("Clips\n{clips_tip}"))
                     .clicked()
                 {
@@ -2325,13 +2365,13 @@ impl App {
                 let (div, _) = ui.allocate_exact_size(vec2(24.0, 6.0), Sense::hover());
                 ui.painter().line_segment([pos2(div.left(), div.center().y), pos2(div.right(), div.center().y)], Stroke::new(1.0, CARD_BORDER));
 
-                if rail_icon_button(ui, RailIcon::Screenshot, false, 0)
+                if rail_icon_button(ui, RailIcon::Screenshot, false, 0, pal)
                     .on_hover_text(tr!("Hacer captura de pantalla", "Take Screenshot"))
                     .clicked()
                 {
                     self.take_screenshot(ctx);
                 }
-                if rail_icon_button(ui, RailIcon::Folder, false, 0)
+                if rail_icon_button(ui, RailIcon::Folder, false, 0, pal)
                     .on_hover_text(tr!("Mostrar grabaciones", "Show Recordings"))
                     .clicked()
                 {
@@ -2340,7 +2380,7 @@ impl App {
             });
 
             ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
-                if rail_icon_button(ui, RailIcon::Settings, self.settings.is_some(), 0)
+                if rail_icon_button(ui, RailIcon::Settings, self.settings.is_some(), 0, pal)
                     .on_hover_text(tr!("Ajustes", "Settings"))
                     .clicked()
                 {
@@ -2367,14 +2407,15 @@ impl App {
 
     fn preview_area(&mut self, ui: &mut egui::Ui) {
         let (card_rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        let pal = theme::palette(self.config.theme);
         let frosted = !self.hidden && self.bg.has_texture();
         let screen = ui.ctx().content_rect();
         let blur = if frosted {
-            self.bg.panel_blur_sample(screen, card_rect, self.config.background_mode)
+            self.bg.panel_blur_sample(screen, card_rect, self.config.background_mode, self.config.glass_blur)
         } else {
             None
         };
-        let fill = if frosted { CARD_TINT } else { CARD_SOLID };
+        let fill = if frosted { pal.card_tint } else { pal.card_solid };
         theme::paint_glass_panel(ui.painter(), card_rect, CornerRadius::same(CARD_RADIUS), fill, SPECULAR_RIM, blur, true);
 
         let rect = card_rect.shrink(8.0);
@@ -2433,7 +2474,7 @@ impl App {
             // Nothing to show yet: the first thing to do is right there.
             None if self.selected.is_none() => {
                 let text = RichText::new(format!("+  {}", tr!("Añadir fuente", "Add Source"))).size(15.0).color(Color32::WHITE);
-                let button = Button::new(text).fill(PRIMARY).corner_radius(12).min_size(vec2(176.0, 40.0));
+                let button = Button::new(text).fill(pal.accent).corner_radius(12).min_size(vec2(176.0, 40.0));
                 let place = Rect::from_center_size(canvas.center(), vec2(canvas.width().min(400.0), 40.0));
                 let mut area = ui.new_child(egui::UiBuilder::new().max_rect(place).layout(Layout::top_down(Align::Center)));
                 let (add, menu) = egui::containers::menu::MenuButton::from_button(button).ui(&mut area, |ui| self.add_source_menu(ui));
@@ -2558,6 +2599,7 @@ impl App {
         let gap = 8.0;
         let width = ui.available_width() - gap * 2.0;
         let height = ui.available_height();
+        let pal = theme::palette(self.config.theme);
         let translucent = !self.hidden && self.bg.has_texture();
         let screen = ui.ctx().content_rect();
         let origin = ui.next_widget_position();
@@ -2567,15 +2609,15 @@ impl App {
         for (slot, &w) in blurs.iter_mut().zip(&widths) {
             if translucent {
                 let r = Rect::from_min_size(pos2(x, origin.y), vec2(w, height));
-                *slot = self.bg.panel_blur_sample(screen, r, self.config.background_mode);
+                *slot = self.bg.panel_blur_sample(screen, r, self.config.background_mode, self.config.glass_blur);
             }
             x += w + gap;
         }
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
-            dock(ui, tr!("Fuentes", "Sources"), vec2(widths[0], height), translucent, blurs[0], |ui| self.sources_dock(ui));
-            dock(ui, tr!("Mezclador de audio", "Audio Mixer"), vec2(widths[1], height), translucent, blurs[1], |ui| self.mixer_dock(ui));
-            dock(ui, tr!("Controles", "Controls"), vec2(widths[2], height), translucent, blurs[2], |ui| self.controls_dock(ui));
+            dock(ui, tr!("Fuentes", "Sources"), vec2(widths[0], height), translucent, blurs[0], pal, |ui| self.sources_dock(ui));
+            dock(ui, tr!("Mezclador de audio", "Audio Mixer"), vec2(widths[1], height), translucent, blurs[1], pal, |ui| self.mixer_dock(ui));
+            dock(ui, tr!("Controles", "Controls"), vec2(widths[2], height), translucent, blurs[2], pal, |ui| self.controls_dock(ui));
         });
     }
 
@@ -2665,6 +2707,7 @@ impl App {
     }
 
     fn sources_dock(&mut self, ui: &mut egui::Ui) {
+        let pal = theme::palette(self.config.theme);
         let recording = matches!(self.rec, RecState::Active { .. });
         let ctx = ui.ctx().clone();
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
@@ -2682,7 +2725,7 @@ impl App {
             ui.add_space(2.0);
             ui.with_layout(Layout::top_down(Align::Min), |ui| {
                 let Some(source) = self.selected_source() else {
-                    ui.label(RichText::new(tr!("No hay ninguna fuente. Pulsa + para añadir una.", "No sources. Press + to add one.")).color(TEXT_MUTED));
+                    ui.label(RichText::new(tr!("No hay ninguna fuente. Pulsa + para añadir una.", "No sources. Press + to add one.")).color(pal.text_sub));
                     return;
                 };
                 let (kind, icon) = match source.id {
@@ -2695,7 +2738,7 @@ impl App {
                 let region = self.config.region.map_or(String::new(), |r| format!(" ({} {}×{})", tr!("región", "region"), r.width, r.height));
                 let source_text = format!("{kind}{region}  ·  {}", source.label);
                 // Each source's options on a click; none while recording, which locks them.
-                let row = list_row(ui, icon, &source_text, !recording);
+                let row = list_row(ui, icon, &source_text, !recording, pal);
                 if !recording {
                     row_menu(&row, |ui| {
                         if ui.checkbox(&mut self.config.cursor, tr!("Capturar el cursor", "Capture Cursor")).changed() {
@@ -2726,7 +2769,7 @@ impl App {
                     ui.add_space(2.0);
                     let state = if self.app_audio.is_some() { "" } else { tr!(" (no se está ejecutando)", " (not running)") };
                     let text = format!("{}  ·  {exe}{state}", tr!("Captura de audio de aplicación", "Application Audio Capture"));
-                    let row = list_row(ui, Icon::Speaker, &text, !recording);
+                    let row = list_row(ui, Icon::Speaker, &text, !recording, pal);
                     if !recording {
                         row_menu(&row, |ui| {
                             if ui.button(tr!("Quitar audio de aplicación", "Remove Application Audio")).clicked() {
@@ -2741,7 +2784,7 @@ impl App {
                     ui.add_space(2.0);
                     let error = self.camera.as_ref().and_then(|c| c.shared.error.lock().unwrap().clone());
                     let text = format!("{}  ·  {name}", tr!("Dispositivo de captura de vídeo", "Video Capture Device"));
-                    let mut row = list_row(ui, Icon::Camera, &text, !recording);
+                    let mut row = list_row(ui, Icon::Camera, &text, !recording, pal);
                     if let Some(e) = error {
                         row = row.on_hover_text(tr!("Error de la cámara: {}", "Camera error: {}", e));
                     }
@@ -2765,6 +2808,7 @@ impl App {
     }
 
     fn mixer_channels(&mut self, ui: &mut egui::Ui) {
+        let pal = theme::palette(self.config.theme);
         let app_label = self.config.app_audio.clone().unwrap_or_default();
         let dt = self.meter_last.elapsed().as_secs_f32().clamp(0.0, 0.1);
         self.meter_last = Instant::now();
@@ -2828,15 +2872,15 @@ impl App {
             };
 
             egui::Frame::new()
-                .fill(WELL_FILL)
+                .fill(pal.well_fill)
                 .stroke(Stroke::new(1.0, WELL_BORDER))
                 .corner_radius(10)
                 .inner_margin(Margin::symmetric(8, 5))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(&label).strong().color(TEXT_LIGHT));
+                        ui.label(RichText::new(&label).strong().color(pal.text_main));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.label(RichText::new(vol_db_text).small().color(TEXT_MUTED));
+                            ui.label(RichText::new(vol_db_text).small().color(pal.text_sub));
                             if let Some(e) = input.shared.error() {
                                 ui.label(RichText::new("Error").small().color(RED)).on_hover_text(e);
                             }
@@ -2871,6 +2915,7 @@ impl App {
     }
 
     fn controls_dock(&mut self, ui: &mut egui::Ui) {
+        let pal = theme::palette(self.config.theme);
         let ctx = ui.ctx().clone();
         let full = ui.available_width();
         let height = 30.0;
@@ -2912,7 +2957,7 @@ impl App {
             let can_save = self.can_save_replay();
             let width = if can_save { full - height - 4.0 } else { full };
             if self.is_replaying() {
-                let stop = Button::new(RichText::new(tr!("Detener búfer de repetición", "Stop Replay Buffer")).color(Color32::WHITE)).fill(PRIMARY);
+                let stop = Button::new(RichText::new(tr!("Detener búfer de repetición", "Stop Replay Buffer")).color(Color32::WHITE)).fill(pal.accent);
                 if ui.add_sized([width, height], stop).on_hover_text(hint).clicked() {
                     self.handle(&ctx, Action::ToggleReplay);
                 }
@@ -2941,15 +2986,16 @@ impl App {
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
+        let pal = theme::palette(self.config.theme);
         // Reserve the indicators first: a long message must not push them out of the window.
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 14.0;
-                self.recording_indicator(ui);
-                ui.label(RichText::new(format!("CPU: {:.1}%", self.cpu.percent)).small().color(TEXT_MUTED));
+                self.recording_indicator(ui, pal);
+                ui.label(RichText::new(format!("CPU: {:.1}%", self.cpu.percent)).small().color(pal.text_sub));
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     let Some(status) = &self.status else { return };
-                    let color = if status.error { RED } else { TEXT_MUTED };
+                    let color = if status.error { RED } else { pal.text_sub };
                     let Some(file) = status.file.as_ref().filter(|_| !status.error) else {
                         ui.add(egui::Label::new(RichText::new(&status.text).small().color(color)).truncate());
                         return;
@@ -2958,12 +3004,12 @@ impl App {
                     let (check, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
                     paint_icon(ui.painter(), Icon::Check, check.center(), 5.0, GREEN);
                     let show = tr!("Mostrar en la carpeta", "Show in folder");
-                    let link = RichText::new(show).small().color(PRIMARY_LIGHT).underline();
+                    let link = RichText::new(show).small().color(pal.accent_light).underline();
                     let link_width = egui::WidgetText::from(link.clone()).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Small).size().x;
                     let room = ui.available_width() - link_width - ui.spacing().item_spacing.x;
                     let text = ui.scope(|ui| {
                         ui.set_max_width(room.max(0.0));
-                        clickable_text(ui, egui::Label::new(RichText::new(&status.text).small().color(TEXT_LIGHT)).truncate())
+                        clickable_text(ui, egui::Label::new(RichText::new(&status.text).small().color(pal.text_main)).truncate())
                     });
                     let opened = clickable_text(ui, egui::Label::new(link));
                     if text.inner.on_hover_text(show).clicked() || opened.clicked() {
@@ -3008,7 +3054,7 @@ impl App {
         (!outputs.file_paused()).then(|| outputs.recorded())
     }
 
-    fn recording_indicator(&self, ui: &mut egui::Ui) {
+    fn recording_indicator(&self, ui: &mut egui::Ui, pal: ThemePalette) {
         if let Some(session) = self.active_session()
             && session.shared.encoder_ready.load(Ordering::Acquire)
             && let Some((is_hw, enc_name)) = session.shared.encoder.lock().unwrap().as_ref().map(|e| (e.is_hardware(), e.name().to_owned()))
@@ -3026,16 +3072,16 @@ impl App {
             }
         }
         if self.is_replaying() {
-            ui.label(RichText::new(tr!("Búfer de repetición activo", "Replay buffer active")).small().color(PRIMARY_LIGHT));
+            ui.label(RichText::new(tr!("Búfer de repetición activo", "Replay buffer active")).small().color(pal.accent_light));
         }
         let (Some(session), RecState::Active { recording: Some(_), .. }) = (self.active_session(), &self.rec) else {
-            status_icon(ui, Icon::Record, GREY3, "00:00:00");
+            status_icon(ui, Icon::Record, pal.grey3, "00:00:00", pal);
             return;
         };
         let shared = &session.shared;
         if !shared.encoder_ready.load(Ordering::Acquire) {
             // Hardware encoder start-up takes 0.2–1 s (more when cold); nothing is recorded yet.
-            ui.label(RichText::new(tr!("Preparando…", "Starting…")).small().color(TEXT_MUTED));
+            ui.label(RichText::new(tr!("Preparando…", "Starting…")).small().color(pal.text_sub));
             ui.spinner();
             return;
         }
@@ -3045,9 +3091,9 @@ impl App {
         };
         let time = clock(recorded);
         if paused {
-            status_icon(ui, Icon::Pause, YELLOW, &time);
+            status_icon(ui, Icon::Pause, YELLOW, &time, pal);
         } else {
-            status_icon(ui, Icon::Record, RED, &time);
+            status_icon(ui, Icon::Record, RED, &time, pal);
         }
         // The file so far and, when the system tells, the space left for it.
         let low = self.disk.free.is_some_and(|free| free < LOW_DISK);
@@ -3055,7 +3101,7 @@ impl App {
             Some(free) => tr!("{} · {} libres", "{} · {} free", size_text(bytes), size_text(free)),
             None => size_text(bytes),
         };
-        let size = ui.label(RichText::new(text).small().color(if low { YELLOW } else { TEXT_MUTED }));
+        let size = ui.label(RichText::new(text).small().color(if low { YELLOW } else { pal.text_sub }));
         if low {
             size.on_hover_text(tr!("Queda poco espacio en el disco: la grabación se detendrá si se llena.", "Little space left on the disk: the recording stops if it fills up."));
         } else if self.disk.free.is_some() {
@@ -3085,10 +3131,11 @@ impl App {
         let capturing = dialog.capturing.is_some();
         let mut decision = None;
         let frosted = !self.hidden && self.bg.has_texture();
+        let pal = theme::palette(dialog.draft.theme);
         let response = egui::Modal::new(egui::Id::unique("settings"))
             .frame(
                 egui::Frame::new()
-                    .fill(if frosted { MODAL_TINT } else { MODAL_SOLID })
+                    .fill(if frosted { pal.modal_tint } else { pal.modal_solid })
                     .stroke(Stroke::new(1.0, SPECULAR_RIM))
                     .corner_radius(MODAL_RADIUS)
                     .inner_margin(14),
@@ -3161,8 +3208,8 @@ impl App {
                             ),
                         ] {
                             let selected = dialog.page == page;
-                            let button = Button::new(RichText::new(name).color(if selected { Color32::WHITE } else { TEXT_LIGHT }))
-                                .fill(if selected { PRIMARY } else { Color32::TRANSPARENT })
+                            let button = Button::new(RichText::new(name).color(if selected { Color32::WHITE } else { pal.text_main }))
+                                .fill(if selected { pal.accent } else { Color32::TRANSPARENT })
                                 .corner_radius(CONTROL_RADIUS)
                                 .min_size(vec2(130.0, 29.0));
                             if ui.add(button).on_hover_text(tip).clicked() {
@@ -3191,16 +3238,16 @@ impl App {
                     if ui.add(Button::new(tr!("Cancelar", "Cancel")).min_size(vec2(90.0, 26.0))).clicked() {
                         decision = Some(false);
                     }
-                    let ok = Button::new(RichText::new(tr!("Aceptar", "OK")).color(Color32::WHITE)).fill(PRIMARY);
+                    let ok = Button::new(RichText::new(tr!("Aceptar", "OK")).color(Color32::WHITE)).fill(pal.accent);
                     if ui.add(ok.min_size(vec2(90.0, 26.0))).clicked() {
                         decision = Some(true);
                     }
                     // The version, the same in every language, in the row's free space on the left,
                     // and the link to report a bug with it.
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        ui.label(RichText::new(concat!("Obs Lite ", env!("CARGO_PKG_VERSION"))).small().color(TEXT_MUTED));
+                        ui.label(RichText::new(concat!("Obs Lite ", env!("CARGO_PKG_VERSION"))).small().color(pal.text_sub));
                         // Drawn as the status bar's update link is.
-                        let text = RichText::new(tr!("Reportar un error", "Report a bug")).small().color(PRIMARY_LIGHT).underline();
+                        let text = RichText::new(tr!("Reportar un error", "Report a bug")).small().color(pal.accent_light).underline();
                         let report = clickable_text(ui, egui::Label::new(text));
                         let hint = tr!(
                             "Abre un informe nuevo en GitHub con la versión y el sistema ya escritos.",
@@ -3243,6 +3290,7 @@ fn file_dialog(frame: &eframe::Frame) -> rfd::FileDialog {
 
 fn settings_page(ui: &mut egui::Ui, dialog: &mut SettingsDialog, system: &[Device], mic: &[Device], frame: &eframe::Frame, bg_error: Option<&str>) {
     let SettingsDialog { draft: c, page, capturing } = dialog;
+    let pal = theme::palette(c.theme);
     let grid = |id: &str| egui::Grid::new(id).num_columns(2).spacing([16.0, 10.0]);
     let label_tip = |ui: &mut egui::Ui, text: &str, tip: &str| {
         ui.horizontal(|ui| {
@@ -3318,6 +3366,24 @@ fn settings_page(ui: &mut egui::Ui, dialog: &mut SettingsDialog, system: &[Devic
             ui.add_space(10.0);
             group_title(ui, tr!("Apariencia / Fondo", "Appearance / Background"));
             grid("appearance").show(ui, |ui| {
+                ui.label(tr!("Tema", "Theme"));
+                ui.horizontal(|ui| {
+                    let (swatch, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                    ui.painter().circle_filled(swatch.center(), 5.5, pal.accent);
+                    ui.painter().circle_stroke(swatch.center(), 5.5, Stroke::new(1.0, SPECULAR_RIM));
+                    combo(ui, "theme_preset", &mut c.theme, &ThemePreset::ALL, |t| t.label().into(), 200.0);
+                });
+                ui.end_row();
+                label_tip(
+                    ui,
+                    tr!("Desenfoque cristal", "Glass Blur"),
+                    tr!(
+                        "Aplica desenfoque detrás de los paneles sobre tu imagen de fondo. Desactívalo en GPU integradas si prefieres máximo FPS.",
+                        "Blurs your custom background behind glass panels. Uncheck on entry iGPUs for maximum FPS."
+                    ),
+                );
+                ui.checkbox(&mut c.glass_blur, tr!("Desenfoque cristal", "Glass Blur"));
+                ui.end_row();
                 label_tip(
                     ui,
                     tr!("Imagen de fondo", "Background Image"),
@@ -3426,8 +3492,8 @@ fn settings_page(ui: &mut egui::Ui, dialog: &mut SettingsDialog, system: &[Devic
             ui.horizontal_wrapped(|ui| {
                 for profile in ReplayProfile::PRESETS {
                     let selected = active_profile == profile;
-                    let btn = Button::new(RichText::new(profile.label()).small().color(if selected { Color32::WHITE } else { TEXT_LIGHT }))
-                        .fill(if selected { PRIMARY } else { GREY6 })
+                    let btn = Button::new(RichText::new(profile.label()).small().color(if selected { Color32::WHITE } else { pal.text_main }))
+                        .fill(if selected { pal.accent } else { pal.btn_dark })
                         .min_size(vec2(0.0, 24.0));
                     if ui.add(btn).on_hover_text(profile.hint()).clicked() {
                         profile.apply_to(c);
@@ -3894,10 +3960,26 @@ impl eframe::App for App {
             // The camera wakes the window when its next picture is due, once per pass.
             camera.shared.want_picture_at((self.camera_texture.is_some()).then_some(self.camera_due));
         }
+        // When idle (no recording & no Replay Buffer) and preview is hidden/disabled/on Clips,
+        // tear down idle preview & webcam capture threads so CPU/GPU drop to near zero.
+        if !self.is_session_active() && no_preview {
+            self.preview = None;
+            self.texture = None;
+            self.texture_seq = None;
+            self.camera = None;
+            self.camera_texture = None;
+            self.camera_seq = None;
+            self.camera_ended_shown = false;
+        }
         // Shown again without a picture, as when the source was changed with the preview off: a
         // still source sends no new frame, so its capture starts again, which sends one.
-        if self.preview_was_off && !no_preview && self.texture.is_none() {
-            self.restart_preview(ctx);
+        if self.preview_was_off && !no_preview {
+            if self.preview.is_none() || self.texture.is_none() {
+                self.restart_preview(ctx);
+            }
+            if self.camera.is_none() && self.config.camera.is_some() {
+                self.restart_camera(ctx);
+            }
         }
         self.preview_was_off = no_preview;
         // The meters fall only while drawn: hidden or covered, they would keep the window waking 15
@@ -3923,14 +4005,17 @@ impl eframe::App for App {
         self.last_drawn = Instant::now();
         let ctx = ui.ctx().clone();
         // Do not decode or render backdrop textures while hidden in tray.
+        let theme_preset = self.config.theme;
+        let glass_blur = self.config.glass_blur;
+        let pal = theme::palette(theme_preset);
         if !self.hidden {
-            self.bg.sync(&ctx, self.config.background_image.as_deref());
+            self.bg.sync(&ctx, self.config.background_image.as_deref(), theme_preset);
         }
         let has_bg = !self.hidden && self.bg.has_texture();
         if has_bg {
             let full = ctx.content_rect();
             let bg_painter = ctx.layer_painter(egui::LayerId::background());
-            self.bg.paint(&bg_painter, full, self.config.background_mode, self.config.background_dim);
+            self.bg.paint(&bg_painter, full, self.config.background_mode, self.config.background_dim, theme_preset);
         }
         let on_clips = self.workspace == WorkspaceTab::Clips;
         if !on_clips {
@@ -3939,11 +4024,11 @@ impl eframe::App for App {
         }
         let clips_dir = self.config.replay_dir.as_ref().filter(|p| p.is_absolute()).unwrap_or(&self.config.output_dir).clone();
         if !self.hidden && !on_clips {
-            self.clips.sync_badge_count(&clips_dir, &self.saved_clips_session);
+            self.clips.sync_badge_count(&ctx, &clips_dir, &self.saved_clips_session);
         }
         let clips_badge = self.clips.new_count();
-        let bar_fill = if has_bg { BAR_TINT } else { GREY8 };
-        let area_fill = if has_bg { Color32::TRANSPARENT } else { GREY8 };
+        let bar_fill = if has_bg { pal.bar_tint } else { pal.void_bg };
+        let area_fill = if has_bg { Color32::TRANSPARENT } else { pal.void_bg };
         let bar = egui::Frame::new()
             .fill(bar_fill)
             .stroke(Stroke::new(1.0, CARD_BORDER))
@@ -3958,7 +4043,7 @@ impl eframe::App for App {
             .show_separator_line(false)
             .resizable(false)
             .exact_size(RAIL_PANEL_WIDTH)
-            .show(ui, |ui| self.left_rail(ui, &ctx, clips_badge, has_bg));
+            .show(ui, |ui| self.left_rail(ui, &ctx, clips_badge, has_bg, pal));
         if on_clips {
             let replay_active = self.is_replaying();
             let replay_stats = self
@@ -3994,6 +4079,8 @@ impl eframe::App for App {
                         &self.bg,
                         bg_mode,
                         has_bg,
+                        theme_preset,
+                        glass_blur,
                     )
                 })
                 .inner;
@@ -4057,9 +4144,6 @@ impl eframe::App for App {
                 .show(ui, |ui| self.preview_area(ui));
         }
         self.settings_dialog(&ctx, frame);
-        // The meters were just updated: a sound that woke the window keeps it drawing.
-        let wait = if self.hidden { Duration::from_secs(5) } else { repaint_interval(self.timer(), &self.meters) };
-        ctx.request_repaint_after(wait);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -4337,7 +4421,7 @@ fn volume_slider(ui: &mut egui::Ui, volume: &mut f32, muted: bool, width: f32) -
         let rail_radius = ui.spacing().slider_rail_height / 2.0;
         let rail = Rect::from_min_max(pos2(rect.left(), y - rail_radius), pos2(rect.right(), y + rail_radius));
         painter.rect_filled(rail, corner, GREY7);
-        painter.rect_filled(Rect::from_min_max(rail.min, pos2(x, rail.max.y)), corner, if muted { GREY3 } else { PRIMARY_LIGHT });
+        painter.rect_filled(Rect::from_min_max(rail.min, pos2(x, rail.max.y)), corner, if muted { GREY3 } else { ui.visuals().hyperlink_color });
         let lit = grab.is_some() || on_handle || response.has_focus();
         let (fill, stroke, grow) = if lit { (GREY6, Stroke::new(1.5, Color32::WHITE), 1.0) } else { (GREY7, Stroke::new(1.0, TEXT_LIGHT), 0.0) };
         painter.circle(pos2(x, y), radius + grow, fill, stroke);
@@ -4466,10 +4550,11 @@ fn dock(
     size: Vec2,
     translucent: bool,
     blur: Option<(egui::TextureId, Rect)>,
+    pal: ThemePalette,
     content: impl FnOnce(&mut egui::Ui),
 ) {
-    let body_fill = if translucent { CARD_TINT } else { CARD_SOLID };
-    let head_fill = if translucent { CARD_HEAD_TINT } else { CARD_HEAD_SOLID };
+    let body_fill = if translucent { pal.card_tint } else { pal.card_solid };
+    let head_fill = if translucent { pal.card_head_tint } else { pal.card_head_solid };
     ui.allocate_ui_with_layout(size, Layout::top_down(Align::Min), |ui| {
         let panel_rect = Rect::from_min_size(ui.next_widget_position(), size);
         theme::paint_glass_panel(ui.painter(), panel_rect, CornerRadius::same(CARD_RADIUS), body_fill, CARD_BORDER, blur, true);
@@ -4499,22 +4584,22 @@ fn dock(
 }
 
 /// A row of the Sources list: what it is, as an icon and text. `menu`: a click opens its options.
-fn list_row(ui: &mut egui::Ui, icon: Icon, text: &str, menu: bool) -> egui::Response {
+fn list_row(ui: &mut egui::Ui, icon: Icon, text: &str, menu: bool, pal: ThemePalette) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 29.0), Sense::click());
     let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
     let fill = if open {
-        PRIMARY
+        pal.accent
     } else if menu && response.hovered() {
-        ROW_HOVER
+        pal.row_hover
     } else {
-        ROW
+        pal.row
     };
-    let border = if open { PRIMARY_LIGHT } else if menu && response.hovered() { CARD_BORDER_HOVER } else { CARD_BORDER };
+    let border = if open { pal.accent_light } else if menu && response.hovered() { CARD_BORDER_HOVER } else { CARD_BORDER };
     let painter = ui.painter();
     painter.rect_filled(rect, CornerRadius::same(CONTROL_RADIUS), fill);
     painter.rect_stroke(rect, CornerRadius::same(CONTROL_RADIUS), Stroke::new(1.0, border), egui::StrokeKind::Inside);
     let icon_at = pos2(rect.left() + 17.0, rect.center().y);
-    paint_icon(painter, icon, icon_at, 6.0, TEXT_LIGHT);
+    paint_icon(painter, icon, icon_at, 6.0, pal.text_main);
     let left = rect.left() + 32.0;
     let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), FontId::proportional(13.5), Color32::WHITE);
     job.wrap = egui::text::TextWrapping::truncate_at_width(rect.right() - 8.0 - left);
@@ -4735,10 +4820,10 @@ enum RailIcon {
     Settings,
 }
 
-fn rail_icon_button(ui: &mut egui::Ui, icon: RailIcon, active: bool, badge: usize) -> egui::Response {
+fn rail_icon_button(ui: &mut egui::Ui, icon: RailIcon, active: bool, badge: usize, pal: ThemePalette) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(38.0, 38.0), Sense::click());
     let bg = if active {
-        ACCENT_SOFT
+        pal.accent_soft
     } else if resp.hovered() {
         PILL_BTN_HOVER
     } else {
@@ -4747,9 +4832,9 @@ fn rail_icon_button(ui: &mut egui::Ui, icon: RailIcon, active: bool, badge: usiz
     let p = ui.painter();
     p.circle_filled(rect.center(), 18.0, bg);
     if active {
-        p.circle_stroke(rect.center(), 18.0, Stroke::new(1.2, PRIMARY));
+        p.circle_stroke(rect.center(), 18.0, Stroke::new(1.2, pal.accent));
     }
-    let fg = if active || resp.hovered() { TEXT_LIGHT } else { TEXT_MUTED };
+    let fg = if active || resp.hovered() { pal.text_main } else { pal.text_sub };
     paint_rail_icon(p, icon, rect.center(), 7.5, fg);
     if badge > 0 {
         let label = if badge > 99 { "99+".to_owned() } else { badge.to_string() };
@@ -4805,7 +4890,7 @@ fn paint_rail_icon(p: &egui::Painter, icon: RailIcon, c: egui::Pos2, s: f32, col
 
 /// Square button with a drawn icon (the pause button next to tr!("Detener Grabación", "Stop Recording")).
 fn icon_button(ui: &mut egui::Ui, icon: Icon, size: f32, enabled: bool, checked: bool) -> egui::Response {
-    let button = Button::new("").min_size(vec2(size, size)).corner_radius(CONTROL_RADIUS).fill(if checked { PRIMARY } else { GREY4 });
+    let button = Button::new("").min_size(vec2(size, size)).corner_radius(CONTROL_RADIUS).fill(if checked { ui.visuals().selection.bg_fill } else { GREY4 });
     let response = ui.add_enabled(enabled, button);
     let color = if enabled { Color32::WHITE } else { TEXT_MUTED };
     paint_icon(ui.painter(), icon, response.rect.center(), 6.0, color);
@@ -4858,8 +4943,8 @@ fn mute_button(ui: &mut egui::Ui, muted: bool) -> egui::Response {
     response
 }
 
-fn status_icon(ui: &mut egui::Ui, icon: Icon, color: Color32, text: &str) {
-    ui.label(RichText::new(text).size(12.5).color(if color == GREY3 { TEXT_MUTED } else { Color32::WHITE }));
+fn status_icon(ui: &mut egui::Ui, icon: Icon, color: Color32, text: &str, pal: ThemePalette) {
+    ui.label(RichText::new(text).size(12.5).color(if color == pal.grey3 { pal.text_sub } else { Color32::WHITE }));
     let (rect, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
     paint_icon(ui.painter(), icon, rect.center(), 5.0, color);
 }
@@ -4960,8 +5045,13 @@ fn apply_language(
     (!found).then(|| format!("No font with {} characters was found, so Obs Lite shows in English.", language.english_name()))
 }
 
+#[cfg(test)]
 fn apply_theme(ctx: &egui::Context) {
-    crate::theme::apply_visuals(ctx);
+    apply_theme_preset(ctx, ThemePreset::default());
+}
+
+fn apply_theme_preset(ctx: &egui::Context, preset: ThemePreset) {
+    crate::theme::apply_visuals(ctx, preset);
 }
 
 /// "(Ctrl+Alt+R)" or "(Ctrl+Alt+R, F9)" for tooltips, or nothing when unassigned.
@@ -4996,7 +5086,7 @@ fn hotkey_field(ui: &mut egui::Ui, row: usize, slot: &mut Option<String>, captur
         let buttons = button_width(ui, "×") + ui.spacing().item_spacing.x + button_width(ui, "+");
         let width = fit(ui, 220.0, buttons);
         let button = Button::new(RichText::new(text).monospace()).min_size(vec2(width, 24.0));
-        if ui.add(button.fill(if waiting { PRIMARY } else { GREY4 })).clicked() {
+        if ui.add(button.fill(if waiting { ui.visuals().selection.bg_fill } else { GREY4 })).clicked() {
             wait_for_key(ui, capturing, row);
         }
         if ui.add_enabled(slot.is_some(), Button::new("×")).on_hover_text(tr!("Quitar", "Clear")).clicked() {

@@ -387,4 +387,7 @@ pub const TEXT: &[(&str, &str)] = &[
     ("the graphics driver cannot convert the video: {}", "显卡驱动无法转换视频：{}"),
     ("the GPU could not convert the picture", "GPU 无法转换画面"),
     ("this edition of Windows (N or KN) has no Media Foundation: install the Media Feature Pack in Settings > Optional features and restart", "此版本的 Windows（N 或 KN）没有 Media Foundation：请在“设置 > 可选功能”中安装 Media Feature Pack，然后重新启动"),
+    ("Theme", "主题"),
+    ("Glass Blur", "玻璃模糊"),
+    ("Blurs your custom background behind glass panels. Uncheck on entry iGPUs for maximum FPS.", "在玻璃面板后模糊您的自定义背景图。在入门核显上取消勾选可获得最高帧率。"),
 ];
