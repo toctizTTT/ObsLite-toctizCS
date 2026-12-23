@@ -191,7 +191,7 @@
   "faq8_q": "Où sont enregistrées mes vidéos ?",
   "faq8_a": "Dans votre dossier <em>Vidéos</em>, en fichiers MP4 nommés d'après l'heure de début (par exemple <span class='mono'>2026-10-16 13-45-02.mp4</span>). Vous pouvez changer le dossier dans <em>Paramètres › Sortie</em>.",
   "faq9_q": "Obs Lite collecte-t-il des données ?",
-  "faq9_a": "Non. Sous Windows, il demande seulement à GitHub au démarrage s'il existe une version plus récente, et vous pouvez le désactiver dans <em>Paramètres › General</em>. Le Flatpak Linux n'a aucun accès au réseau.",
+  "faq9_a": "Non. Sous Windows, il demande seulement à GitHub au démarrage s'il existe une version plus récente, et vous pouvez le désactiver dans <em>Paramètres › Général</em>. Le Flatpak Linux n'a aucun accès au réseau.",
   "faq10_q": "Est-ce que ça marche sous Windows 10 ?",
   "faq10_a": "Oui. Un utilisateur l'a utilisé pendant des heures pour enregistrer sous Windows 10 22H2, sans problème. Une différence : avec la Capture de fenêtre, Windows 10 affiche une bordure jaune autour de la fenêtre capturée à l'écran (pas dans l'enregistrement), et les applications ne peuvent pas l'enlever. Il n'y a pas de bordure tant que la fenêtre occupe tout l'écran (un jeu en plein écran), ni avec la Capture d'écran.",
   "cta_title": "Offrez une pause à votre PC.",

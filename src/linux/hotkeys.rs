@@ -9,13 +9,14 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ashpd::desktop::{CreateSessionOptions, Session};
 use ashpd::desktop::global_shortcuts::{GlobalShortcuts as Portal, NewShortcut};
 use eframe::egui::Key;
 use futures_util::StreamExt;
 use futures_util::future::{Either, select};
+use futures_util::stream::select as select_stream;
 
 use crate::hotkeys::Binding;
 use crate::i18n::tr;
@@ -161,10 +162,10 @@ impl GlobalHotkeys {
     /// Checks that the desktop offers the portal; `on_key` gets the index (in the last `bind`)
     /// of a shortcut and whether it was pressed (`true`) or let go.
     pub fn new(on_key: impl Fn(usize, bool) + Send + Sync + 'static) -> Result<Self, String> {
-        pollster::block_on(Portal::new()).map_err(|e| match e {
-            ashpd::Error::PortalNotFound(_) => tr!("este escritorio no se los ofrece a las apps", "this desktop does not offer them to apps").to_owned(),
-            e => e.to_string(),
-        })?;
+        // One slow to answer may have them: `listen` asks it again, and says so if it has not.
+        if let Some(Err(e)) = super::within(super::PORTAL_WAIT, || pollster::block_on(Portal::new()).map(drop)) {
+            return Err(error_text(e));
+        }
         Ok(Self {
             state: Arc::new(State {
                 generation: AtomicU64::new(0),
@@ -206,9 +207,15 @@ impl GlobalHotkeys {
         } else {
             let state = self.state.clone();
             thread::spawn(move || {
-                // A newer binding closes this one's session, which may fail it: not worth telling.
-                if let Err(e) = pollster::block_on(listen(&state, generation, shortcuts, proposed)) {
-                    state.report_error(generation, e.to_string());
+                loop {
+                    match pollster::block_on(listen(&state, generation, &shortcuts, &proposed)) {
+                        Ok(End::Replaced) => return,
+                        // The portal started again (an update, a crash) and knows nothing of them.
+                        Ok(End::PortalRestarted) => thread::sleep(Duration::from_secs(2)),
+                        Ok(End::Closed) => return state.report_error(generation, tr!("el escritorio los retiró", "the desktop took them away").to_owned()),
+                        // A newer binding closes this one's session, which may fail it: not worth telling.
+                        Err(e) => return state.report_error(generation, error_text(e)),
+                    }
                 }
             });
         }
@@ -237,20 +244,52 @@ fn without_a_key<'a>(proposed: &[&'a str], answer: &[(&str, &str)]) -> Vec<&'a s
     proposed.iter().copied().filter(|id| !answer.iter().any(|(given, trigger)| given == id && !trigger.is_empty())).collect()
 }
 
-/// Whether an event of shortcut `id` at `time` is newer than the last one passed on for it, and
-/// so is passed on. For push-to-talk, a release wins a tie. Presses and releases
-/// come in two streams, and a quick tap can have both
-/// waiting at once, in either order: a release overtaken by its press would keep Mic/Aux on.
-fn in_order(last: &mut HashMap<String, (Duration, bool)>, id: &str, time: Duration, down: bool) -> bool {
-    if last.get(id).is_some_and(|&(newest, was_down)| time < newest || (time == newest && !was_down && down && matches!(id, crate::hotkeys::PUSH_TO_TALK | crate::hotkeys::PUSH_TO_TALK_2))) {
+/// The last event passed on for a shortcut: the desktop's time for it, whether it was a press, and
+/// when it came.
+type LastEvent = (Duration, bool, Instant);
+
+/// Whether an event of shortcut `id` at `time`, which comes `now`, is newer than the last one
+/// passed on for it, and so is passed on. Presses and releases come in two streams, and a quick
+/// tap can have both waiting at once, in either order: a release overtaken by its press would keep
+/// Mic/Aux on. So for push-to-talk a release wins a tie, but only with a press that comes right
+/// after it: KDE Plasma gives every event the time 0, and Hyprland whole seconds.
+fn in_order(last: &mut HashMap<String, LastEvent>, id: &str, time: Duration, down: bool, now: Instant) -> bool {
+    const TOGETHER: Duration = Duration::from_millis(30);
+    let talk = matches!(id, crate::hotkeys::PUSH_TO_TALK | crate::hotkeys::PUSH_TO_TALK_2);
+    if last.get(id).is_some_and(|&(newest, was_down, came)| {
+        time < newest || (time == newest && !was_down && down && talk && now.saturating_duration_since(came) < TOGETHER)
+    }) {
         return false;
     }
-    last.insert(id.to_owned(), (time, down));
+    last.insert(id.to_owned(), (time, down, now));
     true
 }
 
-async fn listen(state: &State, generation: u64, shortcuts: Vec<NewShortcut>, proposed: Vec<&'static str>) -> ashpd::Result<()> {
-    let Ok(previous) = take_current_session(&state.session, &state.generation, generation) else { return Ok(()) };
+/// Why there are no hotkeys, for the user: Cinnamon, MATE and Xfce have no such portal.
+fn error_text(e: ashpd::Error) -> String {
+    match e {
+        ashpd::Error::PortalNotFound(_) => tr!("este escritorio no se los ofrece a las apps", "this desktop does not offer them to apps").to_owned(),
+        e => e.to_string(),
+    }
+}
+
+/// Why a binding's listener ended.
+enum End {
+    /// A newer binding replaced it.
+    Replaced,
+    PortalRestarted,
+    /// The desktop closed the session.
+    Closed,
+}
+
+/// What a listener waits for.
+enum Event {
+    Key(String, Duration, bool),
+    End(End),
+}
+
+async fn listen(state: &State, generation: u64, shortcuts: &[NewShortcut], proposed: &[&'static str]) -> ashpd::Result<End> {
+    let Ok(previous) = take_current_session(&state.session, &state.generation, generation) else { return Ok(End::Replaced) };
     if let Some(previous) = previous {
         let _ = previous.close().await;
     }
@@ -263,16 +302,20 @@ async fn listen(state: &State, generation: u64, shortcuts: Vec<NewShortcut>, pro
         if state.generation.load(Ordering::Acquire) != generation {
             drop(stored);
             let _ = session.close().await;
-            return Ok(());
+            return Ok(End::Replaced);
         }
         *stored = Some(session.clone());
     }
-    let pressed = portal.receive_activated().await?.map(|event| (event.shortcut_id().to_owned(), event.timestamp(), true));
-    let released = portal.receive_deactivated().await?.map(|event| (event.shortcut_id().to_owned(), event.timestamp(), false));
-    let mut events = futures_util::stream::select(pressed, released);
-    let bound = portal.bind_shortcuts(&session, &shortcuts, None, Default::default()).await?.response()?;
+    let pressed = portal.receive_activated().await?.map(|event| Event::Key(event.shortcut_id().to_owned(), event.timestamp(), true));
+    let released = portal.receive_deactivated().await?.map(|event| Event::Key(event.shortcut_id().to_owned(), event.timestamp(), false));
+    // A portal that ends says nothing on the streams above: they would wait for ever, with Mic/Aux
+    // silent if it was push-to-talk's.
+    let restarted = portal.receive_owner_changed().await?.map(|_| Event::End(End::PortalRestarted));
+    let closed = super::portal::closed_signal(portal.connection(), &session).await?.map(|_| Event::End(End::Closed));
+    let mut events = select_stream(select_stream(pressed, released), select_stream(restarted, closed));
+    let bound = portal.bind_shortcuts(&session, shortcuts, None, Default::default()).await?.response()?;
     let answer: Vec<(&str, &str)> = bound.shortcuts().iter().map(|s| (s.id(), s.trigger_description())).collect();
-    let missing = without_a_key(&proposed, &answer);
+    let missing = without_a_key(proposed, &answer);
     {
         // Only for the current binding: `bind` replaces the ids, then clears this, under the
         // same lock order, so an older listener answered late cannot leave its indexes here.
@@ -284,16 +327,28 @@ async fn listen(state: &State, generation: u64, shortcuts: Vec<NewShortcut>, pro
     let mut last = HashMap::new();
     // Until a newer binding replaces this one (and closes its session): waiting for the next
     // activation alone kept the thread, and the stream, until the next shortcut press.
-    while let Either::Left((Some((id, time, down)), _)) = select(events.next(), Superseded { state, generation }).await {
-        if !state.enabled.load(Ordering::Acquire) || !in_order(&mut last, &id, time, down) {
-            continue;
-        }
+    let on_key = |id: &str, down| {
         let index = state.ids.lock().unwrap().iter().position(|known| *known == id);
         if let Some(index) = index {
             (state.on_key)(index, down);
         }
+    };
+    while let Either::Left((Some(event), _)) = select(events.next(), Superseded { state, generation }).await {
+        match event {
+            Event::Key(id, time, down) if state.enabled.load(Ordering::Acquire) && in_order(&mut last, &id, time, down, Instant::now()) => {
+                on_key(&id, down);
+            }
+            Event::Key(..) => {}
+            Event::End(end) => {
+                // The release of a key held now will not be told.
+                for (id, _) in last.iter().filter(|(_, (_, down, _))| *down) {
+                    on_key(id, false);
+                }
+                return Ok(end);
+            }
+        }
     }
-    Ok(())
+    Ok(End::Replaced)
 }
 
 /// Takes the session to replace only for the current binding. The generation check and the
@@ -374,26 +429,40 @@ mod tests {
     #[test]
     fn a_release_overtaken_by_its_press_is_dropped() {
         let mut last = HashMap::new();
+        let now = Instant::now();
         // A tap whose release came out of its stream first: the late press is older, dropped.
-        assert!(in_order(&mut last, "push-to-talk", Duration::from_millis(120), false));
-        assert!(!in_order(&mut last, "push-to-talk", Duration::from_millis(100), true));
+        assert!(in_order(&mut last, "push-to-talk", Duration::from_millis(120), false, now));
+        assert!(!in_order(&mut last, "push-to-talk", Duration::from_millis(100), true, now));
         // The next press is newer; another shortcut keeps its own order.
-        assert!(in_order(&mut last, "push-to-talk", Duration::from_millis(300), true));
-        assert!(in_order(&mut last, "record", Duration::from_millis(50), true));
+        assert!(in_order(&mut last, "push-to-talk", Duration::from_millis(300), true, now));
+        assert!(in_order(&mut last, "record", Duration::from_millis(50), true, now));
     }
 
     #[test]
     fn a_release_wins_over_a_press_with_the_same_timestamp() {
         let mut last = HashMap::new();
-        let time = Duration::from_millis(120);
-        assert!(in_order(&mut last, crate::hotkeys::PUSH_TO_TALK, time, false));
-        assert!(!in_order(&mut last, crate::hotkeys::PUSH_TO_TALK, time, true));
-        assert!(in_order(&mut last, crate::hotkeys::PUSH_TO_TALK_2, time, true));
-        assert!(in_order(&mut last, crate::hotkeys::PUSH_TO_TALK_2, time, false));
-        assert!(in_order(&mut last, crate::hotkeys::PUSH_TO_TALK, time + Duration::from_millis(1), true));
+        let (time, now) = (Duration::from_millis(120), Instant::now());
+        assert!(in_order(&mut last, crate::hotkeys::PUSH_TO_TALK, time, false, now));
+        assert!(!in_order(&mut last, crate::hotkeys::PUSH_TO_TALK, time, true, now));
+        assert!(in_order(&mut last, crate::hotkeys::PUSH_TO_TALK_2, time, true, now));
+        assert!(in_order(&mut last, crate::hotkeys::PUSH_TO_TALK_2, time, false, now));
+        assert!(in_order(&mut last, crate::hotkeys::PUSH_TO_TALK, time + Duration::from_millis(1), true, now));
         // Other actions act only on press, so an equally timed press must still reach them.
-        assert!(in_order(&mut last, "record", time, false));
-        assert!(in_order(&mut last, "record", time, true));
+        assert!(in_order(&mut last, "record", time, false, now));
+        assert!(in_order(&mut last, "record", time, true, now));
+    }
+
+    #[test]
+    fn push_to_talk_works_again_where_the_desktop_gives_no_times() {
+        let mut last = HashMap::new();
+        let start = Instant::now();
+        // KDE Plasma gives every press and release the time 0.
+        for (ms, down) in [(0, true), (400, false), (700, true), (1100, false), (1300, true)] {
+            assert!(in_order(&mut last, crate::hotkeys::PUSH_TO_TALK, Duration::ZERO, down, start + Duration::from_millis(ms)), "{ms} ms");
+        }
+        // A tap whose release came first there too: its press comes at once, and is dropped.
+        assert!(in_order(&mut last, crate::hotkeys::PUSH_TO_TALK, Duration::ZERO, false, start + Duration::from_millis(1500)));
+        assert!(!in_order(&mut last, crate::hotkeys::PUSH_TO_TALK, Duration::ZERO, true, start + Duration::from_millis(1500)));
     }
 
     #[test]

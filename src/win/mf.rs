@@ -6,7 +6,7 @@ use std::cell::{Cell, OnceCell};
 use std::mem::ManuallyDrop;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use windows::Win32::Foundation::{E_FAIL, LUID, RECT};
+use windows::Win32::Foundation::{E_FAIL, E_NOTIMPL, ERROR_MOD_NOT_FOUND, LUID, RECT};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_BIND_VIDEO_ENCODER, D3D11_BOX, D3D11_VIDEO_COLOR,
     D3D11_VIDEO_COLOR_0, D3D11_VIDEO_COLOR_RGBA, ID3D11DeviceContext, D3D11_TEX2D_VPIV, D3D11_TEX2D_VPOV, D3D11_TEXTURE2D_DESC,
@@ -45,13 +45,15 @@ use windows::Win32::Media::MediaFoundation::{
     eAVEncH264VProfile_High,
 };
 use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 use windows::Win32::System::Variant::VARIANT;
-use windows::core::{GUID, Interface, Result};
+use windows::core::{GUID, Interface, PCWSTR, Result, w};
 
 use super::nv12::{Planes, Shaders};
 use crate::capture::EncoderOptions;
 use crate::config::{EncoderPreference, EncoderPreset, RateControl};
 use crate::fmp4::Format;
+use crate::i18n::tr;
 use crate::media::{Packet, TICKS_PER_SECOND};
 
 /// Appends a diagnostic line to `encoder.log` next to `settings.json` when `enabled` is true.
@@ -88,7 +90,9 @@ pub struct Media(());
 
 impl Media {
     pub fn start() -> Result<Self> {
-        unsafe { MFStartup(MF_VERSION, MFSTARTUP_FULL)? };
+        available()?;
+        // What the DLLs of some of those editions answer.
+        unsafe { MFStartup(MF_VERSION, MFSTARTUP_FULL) }.map_err(|e| if e.code() == E_NOTIMPL { missing() } else { e })?;
         Ok(Self(()))
     }
 }
@@ -97,6 +101,27 @@ impl Drop for Media {
     fn drop(&mut self) {
         let _ = unsafe { MFShutdown() };
     }
+}
+
+/// Whether this Windows has Media Foundation: the N and KN editions come without it. To be asked
+/// before the first call to it, which would end the process there: its DLLs are loaded when first
+/// used (see build.rs), so that Obs Lite starts and can say this.
+fn available() -> Result<()> {
+    static LOADED: OnceLock<bool> = OnceLock::new();
+    if *LOADED.get_or_init(|| [w!("mfplat.dll"), w!("mf.dll"), w!("mfreadwrite.dll")].into_iter().all(load)) { Ok(()) } else { Err(missing()) }
+}
+
+/// Loads a DLL of Windows for good.
+fn load(dll: PCWSTR) -> bool {
+    unsafe { LoadLibraryExW(dll, None, LOAD_LIBRARY_SEARCH_SYSTEM32) }.is_ok()
+}
+
+fn missing() -> windows::core::Error {
+    let text = tr!(
+        "esta edición de Windows (N o KN) no trae Media Foundation: instala el Media Feature Pack en Configuración > Características opcionales y reinicia",
+        "this edition of Windows (N or KN) has no Media Foundation: install the Media Feature Pack in Settings > Optional features and restart"
+    );
+    windows::core::Error::new(ERROR_MOD_NOT_FOUND.to_hresult(), text)
 }
 
 fn pack(high: u32, low: u32) -> u64 {
@@ -373,8 +398,10 @@ pub struct H264 {
     _manager: Option<IMFDXGIDeviceManager>,
     pub name: String,
     pub is_hardware: bool,
-    /// Last: shuts the encoder down once everything above is released.
+    /// Shuts the encoder down once everything above is released.
     _activated: Activated,
+    /// Last: given back only once the encoder is shut down.
+    _lent: Lent,
 }
 
 /// An encoder activated from its `IMFActivate`, shut down when dropped. Releasing the
@@ -391,11 +418,12 @@ impl Drop for Activated {
 
 impl H264 {
     pub fn new(device: &ID3D11Device, size: (u32, u32), fps: u32, bitrate: u32, opts: EncoderOptions) -> std::result::Result<Self, String> {
-        let hardware = if opts.preference == EncoderPreference::Software {
-            Vec::new()
+        let mut lent = if opts.preference == EncoderPreference::Software {
+            Lent(None)
         } else {
-            unsafe { hardware_encoders(device) }.unwrap_or_default()
+            Lent(unsafe { hardware_encoders(device) }.ok())
         };
+        let hardware = lent.0.as_ref().map(|listed| listed.encoders.clone()).unwrap_or_default();
         let software = unsafe { software_encoders() }.map_err(|e| e.to_string())?;
         // Prioritize preferred hardware vendor when selected, falling back to other hardware then software.
         let mut preferred_hw = Vec::new();
@@ -424,14 +452,14 @@ impl H264 {
                             encoder.name, size.0, size.1, fps, bitrate / 1000, opts.rate_control, opts.keyframe_interval_secs, opts.preset
                         ),
                     );
-                    return Ok(encoder);
+                    return Ok(Self { _lent: lent, ..encoder });
                 }
                 Err(e) => {
                     diag_log(opts.log_enabled, &format!("Failed encoder '{cand_name}' (hw={is_hw}): {e}"));
-                    // The list may be out of date (a new graphics driver): the next recording
-                    // lists them again.
+                    // The list may be out of date (a new graphics driver): not given back, so the
+                    // next recording lists them again.
                     if is_hw {
-                        *LISTED.lock().unwrap() = None;
+                        lent.0 = None;
                     }
                     last_error = e.to_string();
                 }
@@ -535,7 +563,7 @@ impl H264 {
                     break;
                 }
             }
-            let input = input.ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_NOTIMPL))?;
+            let input = input.ok_or_else(|| windows::core::Error::from(E_NOTIMPL))?;
             input.SetUINT64(&MF_MT_FRAME_SIZE, pack(size.0, size.1))?;
             input.SetUINT64(&MF_MT_FRAME_RATE, pack(fps, 1))?;
             input.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709.0 as u32)?;
@@ -558,6 +586,7 @@ impl H264 {
                 name,
                 is_hardware: hardware,
                 _activated: activated,
+                _lent: Lent(None),
             })
         }
     }
@@ -953,20 +982,35 @@ struct Listed {
 // Media Foundation's activation objects are free-threaded.
 unsafe impl Send for Listed {}
 
+/// Empty while a recording has the list: until it is shut down, an encoder's activation object
+/// gives that same encoder again. One left over from a session still ending (the replay buffer just
+/// turned off), or hung, would be shared by the next one, and shut down under it.
 static LISTED: Mutex<Option<Listed>> = Mutex::new(None);
 
-/// Encoders of the GPU the device (and so every frame) lives on.
-unsafe fn hardware_encoders(device: &ID3D11Device) -> Result<Vec<IMFActivate>> {
-    let adapter = unsafe { device.cast::<IDXGIDevice>()?.GetAdapter()?.GetDesc()? }.AdapterLuid;
-    hardware_encoders_of(adapter)
+/// The list, lent to a recording for its encoder; given back when dropped.
+struct Lent(Option<Listed>);
+
+impl Drop for Lent {
+    fn drop(&mut self) {
+        if let Some(listed) = self.0.take() {
+            // The one it replaces, of a session that overlapped, goes once the lock is released.
+            let _replaced = LISTED.lock().unwrap().replace(listed);
+        }
+    }
 }
 
-fn hardware_encoders_of(adapter: LUID) -> Result<Vec<IMFActivate>> {
-    // Held while listing: a recording that starts meanwhile waits for this list.
+/// Takes the list of the GPU the device (and so every frame) lives on, or lists it.
+unsafe fn hardware_encoders(device: &ID3D11Device) -> Result<Listed> {
+    let adapter = unsafe { device.cast::<IDXGIDevice>()?.GetAdapter()?.GetDesc()? }.AdapterLuid;
+    // Waits for a list being made, and is waited for while it makes one.
     let mut listed = LISTED.lock().unwrap();
-    if let Some(listed) = listed.as_ref().filter(|l| l.adapter == adapter) {
-        return Ok(listed.encoders.clone());
+    match listed.take_if(|l| l.adapter == adapter) {
+        Some(listed) => Ok(listed),
+        None => list_hardware_encoders(adapter),
     }
+}
+
+fn list_hardware_encoders(adapter: LUID) -> Result<Listed> {
     let media = Media::start()?;
     let encoders = unsafe {
         let mut attributes = None;
@@ -982,8 +1026,7 @@ fn hardware_encoders_of(adapter: LUID) -> Result<Vec<IMFActivate>> {
         MFTEnum2(MFT_CATEGORY_VIDEO_ENCODER, flags, Some(&input), Some(&output), &attributes, &mut array, &mut count)?;
         take_activates(array, count)
     };
-    *listed = Some(Listed { adapter, encoders: encoders.clone(), _media: media });
-    Ok(encoders)
+    Ok(Listed { adapter, encoders, _media: media })
 }
 
 /// Lists the hardware encoders of Windows' default graphics card, the one the screen is on unless
@@ -994,7 +1037,11 @@ pub fn list_hardware_encoders_early() {
         super::sys::init_com();
         let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() else { return };
         let Ok(desc) = factory.EnumAdapters1(0).and_then(|a| a.GetDesc1()) else { return };
-        let _ = hardware_encoders_of(desc.AdapterLuid);
+        // Held while listing: a recording that starts meanwhile waits for this list.
+        let mut listed = LISTED.lock().unwrap();
+        if listed.is_none() {
+            *listed = list_hardware_encoders(desc.AdapterLuid).ok();
+        }
     });
 }
 
@@ -1114,7 +1161,7 @@ impl Aac {
             let flags = MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER;
             MFTEnumEx(MFT_CATEGORY_AUDIO_ENCODER, flags, Some(&input), Some(&output), &mut array, &mut count)?;
             let activate = take_activates(array, count).into_iter().next();
-            let activate = activate.ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_NOTIMPL))?;
+            let activate = activate.ok_or_else(|| windows::core::Error::from(E_NOTIMPL))?;
             let mft: IMFTransform = activate.ActivateObject()?;
             let activated = Activated(activate);
 
@@ -1296,6 +1343,21 @@ mod tests {
         }
     }
 
+    /// The smallest region that can be drawn is recorded also without a hardware encoder.
+    #[test]
+    fn the_software_encoder_takes_the_smallest_region() {
+        let region = crate::config::Region { x: 0, y: 0, width: 34, height: 34 };
+        assert!(region.fit((1920, 1080)).is_some());
+        unsafe {
+            let media = Media::start().unwrap();
+            let Some((device, ..)) = gpu((64, 64)) else { return };
+            let activate = software_encoders().unwrap().into_iter().next().expect("no software H.264 encoder");
+            let made = H264::open(&device, &activate, false, (region.width, region.height), 60, 1_000_000, EncoderOptions::default()).map(drop);
+            assert!(made.is_ok(), "{made:?}");
+            drop(media);
+        }
+    }
+
     /// The shaders give the picture the video processor gave, on a picture of every colour next to
     /// every other: the same but for rounding. Its pixels come in equal pairs side by side, where
     /// the shaders' average of each block and the left column an Intel card's processor takes
@@ -1344,6 +1406,9 @@ mod tests {
         }
     }
 
+    /// Held by the tests that use the hardware encoder: one measures its memory, one its list.
+    static HARDWARE: Mutex<()> = Mutex::new(());
+
     /// Every recording makes a new D3D device (its capture session's) and a new hardware
     /// encoder on it: once a recording is over, the encoder must let the device go, and with it
     /// every texture made on it. Needs a GPU with a hardware H.264 encoder:
@@ -1352,6 +1417,7 @@ mod tests {
     #[ignore]
     fn hardware_encoders_give_their_memory_back() {
         const SIZE: (u32, u32) = (1920, 1080);
+        let _alone = HARDWARE.lock().unwrap_or_else(|e| e.into_inner());
         unsafe {
             let media = Media::start().unwrap();
             // Measures; the devices below come and go.
@@ -1359,20 +1425,68 @@ mod tests {
             let mut used = Vec::new();
             for _ in 0..5 {
                 let (device, _, converter) = gpu(SIZE).unwrap();
-                let Some(activate) = hardware_encoders(&device).unwrap_or_default().into_iter().next() else {
+                let h264 = H264::new(&device, SIZE, 60, 12_000_000, EncoderOptions::default()).unwrap();
+                if h264.events.is_none() {
                     eprintln!("skipped, no hardware H.264 encoder");
                     return;
-                };
-                let h264 = H264::open(&device, &activate, true, SIZE, 60, 12_000_000, EncoderOptions::default()).unwrap();
+                }
                 let aac = Aac::new(AAC_BITRATE, false).unwrap();
                 assert_eq!(encode(&h264, &converter, 30, 60).len(), 30);
-                drop((h264, aac, converter, activate, device));
+                drop((h264, aac, converter, device));
                 used.push(gpu_memory(&probe));
             }
             let grown = used[4].saturating_sub(used[0]) as f64 / (1 << 20) as f64;
             assert!(grown < 10.0, "GPU memory grew {grown:.0} MB over four more recordings: {used:?}");
             drop(media);
         }
+    }
+
+    /// A recording started while the last encoder still winds down (the replay buffer just turned
+    /// off), or after one that hung, has an encoder of its own: given the same one, each took the
+    /// other's frames, and the first to end shut it down for both. Needs a GPU with a hardware
+    /// H.264 encoder: `cargo test --release -- --ignored`.
+    #[test]
+    #[ignore]
+    fn two_recordings_at_once_have_an_encoder_each() {
+        const SIZES: [(u32, u32); 2] = [(1280, 720), (1920, 1080)];
+        let _alone = HARDWARE.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe {
+            let media = Media::start().unwrap();
+            let Some((device, _, small)) = gpu(SIZES[0]) else { return };
+            let Some((other, _, large)) = gpu(SIZES[1]) else { return };
+            let first = H264::new(&device, SIZES[0], 60, 6_000_000, EncoderOptions::default()).unwrap();
+            let second = H264::new(&other, SIZES[1], 60, 12_000_000, EncoderOptions::default()).unwrap();
+            assert_eq!(first.name, second.name, "one of them is the software encoder");
+            assert!(LISTED.lock().unwrap().is_none(), "lent to both");
+            assert_eq!(encode(&second, &large, 30, 60).len(), 30);
+            drop(second);
+            assert_eq!(encode(&first, &small, 30, 60).len(), 30, "ended with the other");
+            drop((first, media));
+            assert!(LISTED.lock().unwrap().is_some(), "not given back: the next recording lists them again");
+        }
+    }
+
+    #[test]
+    fn a_list_lent_to_a_recording_comes_back_for_the_next() {
+        // A graphics card that does not exist, whose list only this test uses.
+        let adapter = LUID { LowPart: 1, HighPart: -1 };
+        let media = Media::start().unwrap();
+        *LISTED.lock().unwrap() = Some(Listed { adapter, encoders: unsafe { software_encoders() }.unwrap(), _media: media });
+        let take = || LISTED.lock().unwrap().take_if(|l| l.adapter == adapter);
+        let lent = Lent(take());
+        assert!(lent.0.is_some());
+        assert!(take().is_none(), "lent twice");
+        drop(lent);
+        assert!(take().is_some(), "not given back");
+        drop(Lent(None));
+        assert!(take().is_none(), "one that failed came back");
+    }
+
+    #[test]
+    fn a_windows_without_media_foundation_says_what_to_install() {
+        assert!(load(w!("kernel32.dll")) && !load(w!("obs-lite-has-no-such.dll")));
+        let text = missing().to_string();
+        assert!(text.contains("Media Feature Pack") && text.contains("0x8007007E"), "{text}");
     }
 
     #[test]

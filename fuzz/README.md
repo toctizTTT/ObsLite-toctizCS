@@ -1,6 +1,6 @@
 # Fuzzing
 
-`repair` feeds arbitrary files to the start-up repair of the last recording (`src/mp4.rs`), which
+`repair` feeds arbitrary files to the start-up repair of recordings cut short (`src/mp4.rs`), which
 SECURITY.md lists in scope: it must return an error for a damaged file, never panic, hang or run
 out of memory. The `seeds/repair` files are a fragmented recording, the same one cut short and
 the same one made regular, from the unit tests.

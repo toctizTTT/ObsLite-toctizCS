@@ -38,7 +38,7 @@ pub fn repair(path: &Path) -> io::Result<bool> {
 }
 
 /// What converting needs of a file besides reading and writing.
-trait Storage: Read + Write + Seek {
+pub(crate) trait Storage: Read + Write + Seek {
     fn truncate(&mut self, len: u64) -> io::Result<()>;
     /// Puts what was written so far on the disk. The system may otherwise write the small
     /// in-place changes before the new index at the end, and a power cut between them would

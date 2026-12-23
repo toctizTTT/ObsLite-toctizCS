@@ -24,14 +24,15 @@ use windows::Win32::Graphics::Dxgi::{
     DXGI_OUTDUPL_POINTER_SHAPE_TYPE_COLOR, DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MASKED_COLOR, DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME, IDXGIFactory1,
     DXGI_OUTPUT_DESC, IDXGIAdapter1, IDXGIOutput, IDXGIOutput1, IDXGIOutput5, IDXGIOutputDuplication, IDXGISurface1,
 };
-use windows::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject, GetMonitorInfoW, HMONITOR, MONITORINFO};
+use windows::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject, HMONITOR};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext};
 use windows::Win32::UI::WindowsAndMessaging::{
     CURSOR_SHOWING, CURSORINFO, CreateIconIndirect, DI_NORMAL, DestroyIcon, DrawIconEx, GetCursorInfo, GetIconInfo, HCURSOR, HICON,
     ICONINFO,
 };
-use windows::core::Interface;
+use windows::core::{HRESULT, Interface};
 
+use super::capture::display_connected;
 use super::encoder::Com;
 use crate::i18n::tr;
 use super::preview::Converter;
@@ -62,7 +63,7 @@ impl Duplication {
             .spawn({
                 let stop = stop.clone();
                 move || {
-                    let output = match Output::open(HMONITOR(monitor as *mut _), None) {
+                    let output = match open_soon(|| Output::open(HMONITOR(monitor as *mut _), None), &REFUSED_FOR_A_MOMENT) {
                         Ok(output) => output,
                         Err(e) => {
                             let busy = tr!(
@@ -115,6 +116,22 @@ impl Drop for Duplication {
     }
 }
 
+/// What Windows answers while the secure desktop is shown or a game changes the screen's mode.
+const REFUSED_FOR_A_MOMENT: [HRESULT; 3] = [E_ACCESSDENIED, DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_SESSION_DISCONNECTED];
+
+/// Tries `open` again for up to 300 ms while the error is one of `passing`: a recording started just
+/// as a game goes full screen would be left, whole, with Windows Graphics Capture, which shows that
+/// game as one frozen picture.
+fn open_soon<T>(open: impl Fn() -> windows::core::Result<T>, passing: &[HRESULT]) -> windows::core::Result<T> {
+    let until = Instant::now() + Duration::from_millis(300);
+    loop {
+        match open() {
+            Err(e) if passing.contains(&e.code()) && Instant::now() < until => thread::sleep(Duration::from_millis(50)),
+            opened => return opened,
+        }
+    }
+}
+
 /// A screen ready to be duplicated on the calling thread, on the device of another capture.
 pub struct Screen((Output, IDXGIOutputDuplication));
 
@@ -157,12 +174,6 @@ impl Output {
             self.origin = (desc.DesktopCoordinates.left, desc.DesktopCoordinates.top);
             duplicate(&self.output, &self.device)
         }
-    }
-
-    /// Whether the screen is still connected.
-    fn connected(&self) -> bool {
-        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-        unsafe { GetMonitorInfoW(self.monitor, &mut info) }.as_bool()
     }
 
     /// On `device` if one is given (it must be on that card), else on a new one.
@@ -274,7 +285,7 @@ fn run(
         // (a UAC prompt) is shown: duplicated again once Windows allows it.
         let Some(dup) = duplication.as_ref() else {
             // Unplugged: the capture ends, as a closed window's does.
-            if !output.connected() || !keep() {
+            if !display_connected(output.monitor.0 as isize) || !keep() {
                 return Ok(());
             }
             match output.duplicate_again() {
@@ -565,6 +576,24 @@ mod tests {
     use windows::Win32::Foundation::POINT;
 
     use super::*;
+
+    #[test]
+    fn a_screen_refused_for_a_moment_is_tried_again() {
+        let tries = std::cell::Cell::new(0);
+        let open = |refused: i32, code: HRESULT| {
+            tries.set(0);
+            open_soon(|| {
+                tries.set(tries.get() + 1);
+                if tries.get() <= refused { Err(windows::core::Error::from(code)) } else { Ok(()) }
+            }, &REFUSED_FOR_A_MOMENT)
+        };
+        assert!(open(2, DXGI_ERROR_ACCESS_LOST).is_ok());
+        // Another graphics card's screen, or a rotated one: at once the other way.
+        assert!(open(1, DXGI_ERROR_UNSUPPORTED).is_err() && tries.get() == 1);
+        let before = Instant::now();
+        assert!(open(i32::MAX, E_ACCESSDENIED).is_err());
+        assert!(before.elapsed() < Duration::from_secs(2), "the window waits for it");
+    }
 
     #[test]
     fn pointer_shapes_become_icon_bitmaps() {

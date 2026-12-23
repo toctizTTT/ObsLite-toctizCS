@@ -191,7 +191,7 @@
   "faq8_q": "Gdzie zapisują się nagrania?",
   "faq8_a": "W folderze <em>Wideo</em>, jako pliki MP4 nazwane godziną rozpoczęcia (na przykład <span class='mono'>2026-10-16 13-45-02.mp4</span>). Folder zmienisz w <em>Ustawienia › Wyjście</em>.",
   "faq9_q": "Czy Obs Lite zbiera jakieś dane?",
-  "faq9_a": "Nie. Na Windows przy starcie pyta tylko GitHuba, czy jest nowsza wersja, i można to wyłączyć w <em>Ustawienia › General</em>. Flatpak na Linuksa nie ma żadnego dostępu do sieci.",
+  "faq9_a": "Nie. Na Windows przy starcie pyta tylko GitHuba, czy jest nowsza wersja, i można to wyłączyć w <em>Ustawienia › Ogólne</em>. Flatpak na Linuksa nie ma żadnego dostępu do sieci.",
   "faq10_q": "Czy działa na Windows 10?",
   "faq10_a": "Tak. Jeden z użytkowników nagrywał nim godzinami na Windows 10 22H2 bez problemów. Jedna różnica: przy źródle Przechwytywanie okna Windows 10 rysuje na ekranie żółtą ramkę wokół przechwytywanego okna (nie na nagraniu) i aplikacje nie mogą jej usunąć. Ramki nie ma, gdy okno zajmuje cały ekran (gra na pełnym ekranie), ani przy źródle Przechwytywanie ekranu.",
   "cta_title": "Daj odetchnąć swojemu komputerowi.",

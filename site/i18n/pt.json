@@ -191,7 +191,7 @@
   "faq8_q": "Onde minhas gravações são salvas?",
   "faq8_a": "Na sua pasta <em>Vídeos</em>, como arquivos MP4 com o nome da hora em que a gravação começou (por exemplo <span class='mono'>2026-10-16 13-45-02.mp4</span>). Você pode mudar a pasta em <em>Configurações › Saída</em>.",
   "faq9_q": "O Obs Lite coleta algum dado?",
-  "faq9_a": "Não. No Windows, ele só pergunta ao GitHub, ao iniciar, se há uma versão mais nova, e você pode desativar isso em <em>Configurações › General</em>. O Flatpak para Linux não tem nenhum acesso à rede.",
+  "faq9_a": "Não. No Windows, ele só pergunta ao GitHub, ao iniciar, se há uma versão mais nova, e você pode desativar isso em <em>Configurações › Geral</em>. O Flatpak para Linux não tem nenhum acesso à rede.",
   "faq10_q": "Funciona no Windows 10?",
   "faq10_a": "Sim. Um usuário gravou com ele por horas no Windows 10 22H2 sem problemas. Uma diferença: com a Captura de janela, o Windows 10 desenha uma borda amarela em volta da janela capturada na tela (não na gravação), e os aplicativos não podem removê-la. Não há borda enquanto a janela ocupa a tela inteira (um jogo em tela cheia), nem com a Captura de monitor.",
   "cta_title": "Dê um descanso ao seu PC.",

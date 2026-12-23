@@ -19,6 +19,7 @@ use gstreamer::prelude::*;
 use gstreamer_app as gst_app;
 use gstreamer_video as gst_video;
 
+use super::camera::Gate;
 use crate::audio::{CHANNELS, SAMPLE_RATE};
 use crate::camera::{self, PixelRect, Place};
 use crate::i18n::tr;
@@ -207,6 +208,7 @@ impl Encoder {
                 // The CPU path draws the recorded part (`area`); the GPU path crops to the
                 // same, not to the widened frame.
                 crop_on_the_way(&video, s.origin, s.area)?;
+                keep_a_few(&video)?;
                 (format!("{name}, frames on the GPU"), video)
             }
             None => {
@@ -928,14 +930,19 @@ fn to_packet(sample: &gst::Sample) -> Option<Packet> {
 /// H.264 encoders, hardware first: the factory, the raw format it is given (VA-API only takes
 /// NV12, OpenH264 only I420) and a launch fragment named `enc`.
 fn h264_candidates(bitrate: u32, fps: u32) -> [(&'static str, &'static str, String); 5] {
+    h264_candidates_with(gst::version(), bitrate, fps)
+}
+
+fn h264_candidates_with(gstreamer: (u32, u32, u32, u32), bitrate: u32, fps: u32) -> [(&'static str, &'static str, String); 5] {
     let kbps = (bitrate / 1000).max(1);
     // A keyframe every 2 s: where a replay or a new recording can start.
     let gop = fps * 2;
     [
         ("vah264enc", "NV12", format!("vah264enc name=enc bitrate={kbps} key-int-max={gop} b-frames=0")),
         ("vah264lpenc", "NV12", format!("vah264lpenc name=enc bitrate={kbps} key-int-max={gop} b-frames=0")),
-        // NVENC converts RGB itself, on the GPU: no conversion on the CPU at all.
-        ("nvh264enc", "BGRA", format!("nvh264enc name=enc bitrate={kbps} gop-size={gop} bframes=0")),
+        // NVENC converts RGB itself, on the GPU: no conversion on the CPU at all. Before 1.26,
+        // GStreamer marked such a video as RGB, and players showed its colours wrong.
+        ("nvh264enc", if gstreamer < (1, 26, 0, 0) { "NV12" } else { "BGRA" }, format!("nvh264enc name=enc bitrate={kbps} gop-size={gop} bframes=0")),
         ("x264enc", "I420", format!("x264enc name=enc bitrate={kbps} key-int-max={gop} tune=zerolatency speed-preset=veryfast")),
         ("openh264enc", "I420", format!("openh264enc name=enc bitrate={bitrate} gop-size={gop} complexity=low")),
     ]
@@ -999,7 +1006,7 @@ fn gpu_pipeline(s: &EncoderSettings, fps: u32, h264: &str) -> String {
     format!(
         "appsrc name=frames {src} ! tee name=t \
          t. ! vapostproc name=crop add-borders={borders} {recorded} ! appsink name=surfaces {sink} \
-         t. ! videorate drop-only=true max-rate={SOURCE_COPIES} ! vapostproc \
+         t. ! vapostproc name=whole \
             ! video/x-raw(memory:VAMemory),format=BGRA ! appsink name=sources {sink} \
          appsrc name=src is-live=true format=time block=false caps=\"{surfaces},framerate={fps}/1\" \
          ! {h264} ! h264parse ! video/x-h264,stream-format=avc,alignment=au ! appsink name=sink {sink}"
@@ -1016,10 +1023,12 @@ fn crop_on_the_way(pipeline: &gst::Pipeline, origin: (u32, u32), area: (u32, u32
             Some((s.get::<i32>("width").ok()? as u32, s.get::<i32>("height").ok()? as u32))
         });
         let (Some(frame), Some(buffer)) = (frame, info.buffer_mut()) else { return gst::PadProbeReturn::Ok };
-        match crop(frame, origin, area) {
+        // PipeWire may have put a crop on the frame already (GNOME does on every one, for where in it
+        // the window is): the recorded part is of what that leaves.
+        let window = buffer.meta::<gst_video::VideoCropMeta>().map(|m| m.rect());
+        match crop_within(frame, window, origin, area) {
             Crop::Whole => {}
-            // PipeWire may have put a crop on the frame already (GNOME does on every one), and
-            // VA-API uses the first: that one is set, not a second one added.
+            // VA-API uses the first crop: that one is set, not a second one added.
             Crop::Part(rect) => {
                 let buffer = buffer.make_mut();
                 match buffer.meta_mut::<gst_video::VideoCropMeta>() {
@@ -1033,6 +1042,19 @@ fn crop_on_the_way(pipeline: &gst::Pipeline, origin: (u32, u32), area: (u32, u32
             Crop::Nothing => return gst::PadProbeReturn::Drop,
         }
         gst::PadProbeReturn::Ok
+    });
+    Ok(())
+}
+
+/// Lets through `whole` in `pipeline` only `SOURCE_COPIES` frames a second. Not with videorate: it
+/// ends the whole app (an assertion) on frames that do not say how long they last, as those of
+/// GNOME, KDE Plasma and Sway do not.
+fn keep_a_few(pipeline: &gst::Pipeline) -> Result<(), String> {
+    let pad = by_name::<gst::Element>(pipeline, "whole")?.static_pad("sink").ok_or("no whole pad")?;
+    let gate = Gate::default();
+    gate.set_gap(Duration::from_secs(1) / SOURCE_COPIES);
+    pad.add_probe(gst::PadProbeType::BUFFER, move |_, _| {
+        if gate.pass(Instant::now()) { gst::PadProbeReturn::Ok } else { gst::PadProbeReturn::Drop }
     });
     Ok(())
 }
@@ -1084,6 +1106,16 @@ fn crop(frame: (u32, u32), origin: (u32, u32), input: (u32, u32)) -> Crop {
         (_, _, 0, _) | (_, _, _, 0) => Crop::Nothing,
         rect if rect == (0, 0, frame.0, frame.1) => Crop::Whole,
         rect => Crop::Part(rect),
+    }
+}
+
+/// `crop` of the part `window` of a frame, or of the whole one: the part of the frame recorded.
+fn crop_within(frame: (u32, u32), window: Option<PixelRect>, origin: (u32, u32), input: (u32, u32)) -> Crop {
+    let inside = |&(x, y, w, h): &PixelRect| w > 0 && h > 0 && x.saturating_add(w) <= frame.0 && y.saturating_add(h) <= frame.1;
+    let (left, top, width, height) = window.filter(inside).unwrap_or((0, 0, frame.0, frame.1));
+    match crop((width, height), origin, input) {
+        Crop::Part((x, y, w, h)) => Crop::Part((left + x, top + y, w, h)),
+        whole_or_nothing => whole_or_nothing,
     }
 }
 
@@ -1564,6 +1596,12 @@ mod tests {
     }
 
     #[test]
+    fn nvenc_takes_rgb_only_where_the_colours_come_out_right() {
+        let format = |gstreamer| h264_candidates_with(gstreamer, 2_000_000, 30).into_iter().find(|(name, ..)| *name == "nvh264enc").unwrap().1;
+        assert_eq!((format((1, 24, 13, 0)), format((1, 26, 0, 0)), format((1, 28, 1, 0))), ("NV12", "BGRA", "BGRA"));
+    }
+
+    #[test]
     fn an_encoder_that_fails_at_its_first_picture_is_skipped() {
         gst::init().unwrap();
         // Core elements stand in for encoders: one rejects the pictures once they flow, one
@@ -1746,6 +1784,13 @@ mod tests {
         // region is recorded.
         assert_eq!(crop((800, 600), (500, 400), (640, 360)), Crop::Part((500, 400, 300, 200)));
         assert_eq!(crop((800, 600), (1000, 0), (640, 360)), Crop::Nothing);
+        // A window in a frame as big as its screen (GNOME): the part is of the window.
+        let window = Some((100, 50, 801, 600));
+        assert_eq!(crop_within((1920, 1080), window, (0, 0), (800, 600)), Crop::Part((100, 50, 800, 600)));
+        assert_eq!(crop_within((1920, 1080), window, (10, 20), (640, 360)), Crop::Part((110, 70, 640, 360)));
+        assert_eq!(crop_within((1920, 1080), Some((0, 0, 1920, 1080)), (0, 0), (1920, 1080)), Crop::Whole);
+        assert_eq!(crop_within((1920, 1080), None, (0, 0), (1920, 1080)), Crop::Whole);
+        assert_eq!(crop_within((1920, 1080), Some((0, 0, 0, 0)), (0, 0), (1920, 1080)), Crop::Whole);
     }
 
     #[test]

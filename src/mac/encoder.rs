@@ -13,7 +13,7 @@ use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use objc2_audio_toolbox::{
     AudioConverterDispose, AudioConverterFillComplexBuffer, AudioConverterGetProperty, AudioConverterNew, AudioConverterPrimeInfo,
@@ -79,7 +79,7 @@ pub struct EncoderSettings {
 
 /// A picture in GPU memory, held while the encoder may still read it.
 #[derive(Clone)]
-struct Picture(CFRetained<CVPixelBuffer>);
+pub(super) struct Picture(pub(super) CFRetained<CVPixelBuffer>);
 // Pixel buffers may be read from any thread, and these are only read once made, with one
 // exception: `Composer::compose` sets the clean aperture on ScreenCaptureKit's own buffer and
 // removes it again after the transfer. That happens on the producer thread alone, and the
@@ -105,6 +105,8 @@ struct Delivery {
     output: Arc<Mutex<Outputs>>,
     /// Frames handed to the encoder and not yet out of it.
     in_flight: AtomicU64,
+    /// Frames that came out of it.
+    out: AtomicU64,
 }
 
 /// The webcam picture (BGRA, already scaled), where it goes, and how many came before it.
@@ -124,6 +126,7 @@ struct Inner {
     /// The size recorded, which a region or a webcam is composed at.
     output: (u32, u32),
     session: Session,
+    hardware: bool,
     delivery: Arc<Delivery>,
 }
 
@@ -142,7 +145,7 @@ impl Encoder {
     /// drives both video and audio.
     pub fn new(s: EncoderSettings, clock: Arc<Clock>, started: Arc<AtomicBool>, outputs: Arc<Mutex<Outputs>>) -> Result<Self, String> {
         let fps = s.fps.max(1);
-        let delivery = Arc::new(Delivery { output: outputs.clone(), in_flight: AtomicU64::new(0) });
+        let delivery = Arc::new(Delivery { output: outputs.clone(), in_flight: AtomicU64::new(0), out: AtomicU64::new(0) });
         let session = h264_session(s.output, fps, s.bitrate, &delivery)?;
         let hardware = copy_property(&session.0, unsafe { kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder })
             .and_then(|v| v.downcast::<CFBoolean>().ok())
@@ -164,6 +167,7 @@ impl Encoder {
             input: s.input,
             output: s.output,
             session,
+            hardware,
             delivery,
         });
         // Time starts now, so encoder start-up is not counted as lag.
@@ -360,6 +364,7 @@ unsafe extern "C-unwind" fn encoded(refcon: *mut c_void, _frame: *mut c_void, st
     // The session is invalidated before the encoder (and so this) goes away.
     let delivery = unsafe { &*(refcon as *const Delivery) };
     delivery.in_flight.fetch_sub(1, Ordering::AcqRel);
+    delivery.out.fetch_add(1, Ordering::Relaxed);
     if status != 0 {
         let e = format!("{} ({status})", tr!("el codificador H.264 falló", "the H.264 encoder failed"));
         delivery.output.lock().unwrap().record_error(e);
@@ -510,6 +515,10 @@ fn produce_frames(inner: &Inner) {
     let mut composed: Option<(Picture, u64, Option<u64>)> = None;
     let fail = |e: String| inner.delivery.output.lock().unwrap().record_error(e);
     let interval = Duration::from_nanos(1_000_000_000 / fps);
+    // Since when the encoder has been full with nothing coming out, and how many had by then.
+    let mut full: Option<(Instant, u64)> = None;
+    // It keeps more frames than it is given before the first one comes out.
+    let mut hoards = false;
     while !inner.stop.load(Ordering::Acquire) {
         let now = inner.clock.elapsed();
         let due = Duration::from_nanos(n * 1_000_000_000 / fps);
@@ -531,6 +540,20 @@ fn produce_frames(inner: &Inner) {
         }
         // The encoder is falling behind: drop this slot rather than queue without bound.
         if inner.delivery.in_flight.load(Ordering::Acquire) >= QUEUED_FRAMES {
+            // The one in software, which macOS uses above 4096×2304, waits for a dozen frames
+            // before it hands over the first, and holding so many would stop the capture: nothing
+            // ever came out. It is told to finish those it has.
+            let out = inner.delivery.out.load(Ordering::Relaxed);
+            let since = full.filter(|&(_, n)| n == out).map_or_else(Instant::now, |(since, _)| since);
+            full = Some((since, out));
+            hoards |= !inner.hardware && since.elapsed() >= Duration::from_millis(300);
+            if hoards {
+                unsafe { inner.session.0.complete_frames(kCMTimeInvalid) };
+                full = None;
+                if inner.delivery.in_flight.load(Ordering::Acquire) < QUEUED_FRAMES {
+                    continue;
+                }
+            }
             inner.lagged.fetch_add(1, Ordering::Relaxed);
             n += 1;
             continue;
@@ -779,11 +802,11 @@ impl Drop for Aac {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     /// A `size` picture in GPU memory whose pixel (x, y) is [x, y, 7, 255].
-    fn picture(size: (u32, u32)) -> Picture {
+    pub fn picture(size: (u32, u32)) -> Picture {
         let pool = Composer::new(size).unwrap();
         let mut out: *mut CVPixelBuffer = std::ptr::null_mut();
         assert_eq!(unsafe { CVPixelBufferPool::create_pixel_buffer(None, &pool.pool, NonNull::from(&mut out)) }, kCVReturnSuccess);
@@ -922,16 +945,26 @@ mod tests {
 
     #[test]
     fn a_frame_is_encoded_as_h264() {
+        encodes((320, 240));
+    }
+
+    /// The size of a 27-inch 5K display, more than the encoder in hardware takes.
+    #[test]
+    fn a_frame_too_large_for_the_hardware_is_encoded_too() {
+        encodes((5120, 2880));
+    }
+
+    fn encodes(size: (u32, u32)) {
         let outputs: Arc<Mutex<Outputs>> = Arc::default();
-        let settings = EncoderSettings { origin: (0, 0), input: (320, 240), output: (320, 240), fps: 30, bitrate: 1_000_000, audio_tracks: 0, overlay: None };
+        let settings = EncoderSettings { origin: (0, 0), input: size, output: size, fps: 30, bitrate: 1_000_000, audio_tracks: 0, overlay: None };
         let encoder = Encoder::new(settings, Arc::new(Clock::new()), Arc::new(AtomicBool::new(false)), outputs.clone()).unwrap();
         outputs.lock().unwrap().set_replay(Some(5));
-        encoder.push_frame(&picture((320, 240)).0);
+        encoder.push_frame(&picture(size).0);
         // Waits for the encoder's output rather than for a set time: a slow or busy machine (a
         // CI virtual machine) only takes longer. The frame repeats at 30 fps until then.
-        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + Duration::from_secs(30);
         while outputs.lock().unwrap().replay().is_err() {
-            assert!(std::time::Instant::now() < deadline, "nothing came out of the encoder in 20 s ({:?} frames)", encoder.stats());
+            assert!(Instant::now() < deadline, "nothing came out of the encoder in 30 s ({:?} frames)", encoder.stats());
             thread::sleep(Duration::from_millis(20));
         }
         let (encoded, _) = encoder.stats();

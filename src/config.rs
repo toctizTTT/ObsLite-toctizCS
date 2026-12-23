@@ -146,8 +146,9 @@ impl Resolution {
         if h <= target {
             return (w & !1, h & !1);
         }
-        let scaled_w = (w as u64 * target as u64 / h as u64) as u32;
-        (scaled_w.max(2) & !1, target)
+        let scaled_w = (w as u64 * target as u64 / h as u64) as u32 & !1;
+        // A narrow region would be left too narrow to encode: it keeps its size.
+        if scaled_w < MIN_SIDE { (w & !1, h & !1) } else { (scaled_w, target) }
     }
 }
 
@@ -161,6 +162,10 @@ pub struct Unfinished {
 }
 
 const MAX_UNFINISHED: usize = 20;
+
+/// The narrowest and lowest picture recorded: Windows' own H.264 encoder takes none with a side of
+/// 32 pixels or less, and Quick Sync none of 16. A region a little smaller is made this wide or high.
+const MIN_SIDE: u32 = 34;
 
 /// Part of the source to record, in source pixels.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -178,12 +183,17 @@ impl Region {
     /// The region clipped to a source of `(w, h)`, with the even dimensions H.264 needs;
     /// `None` if little or nothing of it is left.
     pub fn fit(self, (w, h): (u32, u32)) -> Option<Self> {
-        if self.x >= w || self.y >= h {
-            return None;
-        }
-        let width = self.width.min(w - self.x) & !1;
-        let height = self.height.min(h - self.y) & !1;
-        (width >= Self::MIN && height >= Self::MIN).then_some(Self { width, height, ..self })
+        let side = |at: u32, length: u32, whole: u32| {
+            let length = length.min(whole.checked_sub(at)?) & !1;
+            match length {
+                0..Self::MIN => None,
+                Self::MIN..MIN_SIDE if whole < MIN_SIDE => None,
+                Self::MIN..MIN_SIDE => Some((at.min(whole - MIN_SIDE), MIN_SIDE)),
+                _ => Some((at, length)),
+            }
+        };
+        let ((x, width), (y, height)) = (side(self.x, self.width, w)?, side(self.y, self.height, h)?);
+        Some(Self { x, y, width, height })
     }
 }
 
@@ -1058,7 +1068,7 @@ fn write_replacing(path: &Path, data: &[u8]) -> std::io::Result<()> {
         fs::create_dir_all(dir)?;
     }
     let new = new_file(path);
-    let written = File::create(&new).and_then(|mut f| f.write_all(data).and_then(|()| f.sync_all()));
+    let written = File::create(&new).and_then(|mut f| f.write_all(data).and_then(|()| crate::mp4::Storage::sync(&mut f)));
     match written.and_then(|()| fs::rename(&new, path)) {
         Ok(()) => Ok(()),
         Err(e) => {
@@ -1266,6 +1276,9 @@ mod tests {
         assert_eq!(Resolution::P1080.apply((1280, 720)), (1280, 720));
         assert_eq!(Resolution::P720.apply((3440, 1440)), (1720, 720));
         assert_eq!(Resolution::Native.apply((1001, 777)), (1000, 776));
+        // A narrow region is not made narrower than H.264 encoders take.
+        assert_eq!(Resolution::P720.apply((68, 1440)), (34, 720));
+        assert_eq!(Resolution::P720.apply((40, 1440)), (40, 1440));
     }
 
     #[test]
@@ -1305,6 +1318,13 @@ mod tests {
         assert_eq!(r.fit((300, 1080)), Some(Region { x: 100, y: 50, width: 200, height: 1030 }));
         assert_eq!(r.fit((100, 1080)), None); // starts outside a source that shrank
         assert_eq!(Region { x: 0, y: 0, width: 10, height: 500 }.fit((1920, 1080)), None);
+        // Lower than H.264 encoders take: made high enough, inside the source.
+        let low = |y, height| Region { x: 0, y, width: 300, height };
+        assert_eq!(low(500, 20).fit((1920, 1080)), Some(low(500, 34)));
+        assert_eq!(low(1060, 20).fit((1920, 1080)), Some(low(1046, 34)));
+        assert_eq!(low(500, 34).fit((1920, 1080)), Some(low(500, 34)));
+        assert_eq!(low(0, 20).fit((1920, 30)), None, "no room for it");
+        assert_eq!(low(0, 15).fit((1920, 1080)), None);
     }
 
     #[test]

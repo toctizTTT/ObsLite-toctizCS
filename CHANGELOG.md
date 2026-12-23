@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-23
+
+The first stable release. Before it, all the code was gone through part by part, only to look for
+faults; most of the fixes below come from that.
+
 ### Added
 
 - *Settings › Output › Audio Tracks*: each audio source on its own track, for editing, besides
@@ -23,6 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   buffer is started again or Obs Lite closes. The last seconds before a crash were lost.
 
 ### Fixed
+
+#### On every system
 
 - *Start Recording* and *Start Replay Buffer* pressed (by hotkey or in the tray menu) while the
   last recording was still being saved did nothing and said nothing. The status bar now says to
@@ -69,19 +76,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that some players refuse and that nothing repairs: the last step of making it a regular MP4 is
   now one small write, already on the disk when the status bar says so. It was one write for every
   half second recorded, left for the system to write down later.
-- On macOS, changing the language no longer makes the next start forget the chosen display and its
-  region.
-- On macOS, a recording saved to a network share that cannot do a full sync (F_FULLFSYNC) is no
-  longer reported as failed and left fragmented: an ordinary sync is used there.
 - A microphone or sound card whose clock is a little slower or faster than the PC's (they are never
   quite the same) no longer leaves a gap or a cut of about 10 ms every few minutes: the sound is
   stretched or squeezed by 0.2 % for a moment instead, which is not heard.
 - On Linux and macOS, sound no longer has short gaps as it starts: it comes in bursts of 20 ms, and
   only 10 ms were kept in hand between them. It is 30 ms now, so it is recorded up to 20 ms later.
-- On macOS, *Mic/Aux* set to the default microphone follows a change of it while Obs Lite runs, and a
-  microphone that is unplugged says so instead of recording silence.
-- On macOS, the audio of an application is captured too when it has no window on screen, or was
-  opened again since the list of applications was made.
 - On Windows and macOS, a drive that stops for a moment (a disk that has to spin up, a network share)
   no longer leaves a gap in the sound or freezes the window: up to ten seconds of recording wait for
   it in memory.
@@ -93,12 +92,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The replay buffer started during a recording now starts filling at once. It waited for the
   encoder's next keyframe, so *Save Replay* said it was still empty for up to a few seconds, and
   for good with an encoder that only makes the keyframes asked for.
-- On Linux, a replay buffer left on for more than about 107 hours in a row no longer loses all its
-  sound from then on.
-- On Linux, stopping the screen sharing from the desktop during a recording or the replay buffer no
-  longer makes Obs Lite ask for it again, or take it up again by itself, once that ended.
-- On Linux, saving a long replay to a slow drive no longer stops after a minute with the file cut
-  short: it goes on for as long as the file is being written.
 - A recording that could not be made a regular MP4 when it stopped (another program holding the
   file, a disk too full for its index) is no longer reported as saved: the status bar says what
   happened and where the file is, and it is converted at the next start. It always played, but
@@ -111,10 +104,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Sound that starts after silence (desktop audio sends nothing while nothing plays), and every
   input at the start of a recording, no longer has short gaps of silence inside it for up to a
   quarter of a second, heard as crackling: each input now waits until it has a little sound in
-  hand (10 ms) before it is mixed. Nor does it lose a piece of up to 10 ms, heard as a click, one
-  or two seconds after it starts.
-- On Windows, when the default audio device is unplugged or changes format during a recording, the
-  new one is opened at once instead of after a second of silence.
+  hand (10 ms on Windows, 30 ms on Linux and macOS) before it is mixed. Nor does it lose a piece of
+  up to 10 ms, heard as a click, one or two seconds after it starts.
 - An application whose audio is captured on its own keeps its channel in the recording when it was
   closed to the notification area or is on another virtual desktop as the recording starts. It was
   dropped, and its sound went into desktop audio, at that volume, or nowhere with desktop audio
@@ -124,6 +115,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   device plugged in while Obs Lite runs is used from the next recording, without opening
   Settings first. On Windows, one audio device that cannot be read (unplugged at that moment, or
   whose driver gives no name) no longer hides all the others from the list.
+- A region 16 to 33 pixels wide or high is recorded 34 wide or high. It could not be recorded: with
+  a side of 32 or less Windows' own encoder refuses it, and graphics cards refuse the smallest. A
+  narrow region is no longer scaled down below that either: it keeps its size.
+- With the interface in Chinese, a display was chosen instead of the saved window when that window
+  was not open at the start, and saved in its place; and a display turned or set to another
+  resolution was not found again.
+- A display chosen as the source is found again after the interface language changed while it was
+  disconnected, and a window after it changed while the window was on another virtual desktop.
+- The window, the hotkeys and *Stop Recording* no longer hang while recording to a network drive
+  that stops answering: the free space was asked for every 5 seconds, and waited for.
+- A region drawn on the preview starts where the mouse was pressed. It started some pixels further
+  in, more the faster the drag.
+- *Show Recordings* opens the recordings' folder also before anything has been saved in it, and
+  says so if it cannot be used (a drive that is not connected). Windows opened *Documents* instead,
+  and also for a path typed with "/", as *Show in folder* did.
+- Enlarging the webcam past the height of the picture no longer makes it slide aside.
+- The message that a source is no longer available goes once another one is chosen.
+- *Export Settings* is off during a recording or the replay buffer: while its dialog was open no
+  hotkey worked, not even *Stop Recording*.
+- *Minimize to the system tray* is no longer offered on Linux and macOS, where it did nothing.
+- Choosing a hotkey with Ctrl+Q in *Settings* closed Obs Lite and lost the changes not yet saved,
+  and with Ctrl+0, Ctrl+- or Ctrl+= the size of the window's contents changed.
+
+#### Windows
+
+- On Windows, when the default audio device is unplugged or changes format during a recording, the
+  new one is opened at once instead of after a second of silence.
 - On Windows, when the graphics driver cannot convert the video for the encoder (no proper
   driver, or a card too old to have one for Windows 10 or 11), the status bar now says "the
   graphics driver cannot convert the video" before the error code, instead of only "Unspecified
@@ -133,6 +151,110 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   audio device another app is using, or that was unplugged; and a screen that too many apps are
   capturing at once. Before, only Windows' own text was shown, such as "Access is denied.
   (0x80070005)".
+- Window Capture on Windows 11 24H2 and later gets as many pictures a second as are recorded on
+  screens whose refresh rate is not a multiple of it. At 60 fps on a 144 Hz screen it got 48, and
+  the recording repeated the rest, so motion was not smooth (37 on a 75 Hz screen, 55 on 165 Hz).
+- Starting a recording or the replay buffer right after turning the replay buffer off (two hotkeys
+  in a row) no longer gives both the same hardware encoder on Windows. The one turned off could end
+  the new recording after its first moments. The same after an encoder that hung: the next recording
+  got it again.
+- Windows: while a game keeps the graphics card so busy that a picture takes more than about
+  50 ms to be converted, the recording shows the last picture for longer. It could show an older
+  or a half-drawn one for a moment.
+- Windows: a display chosen as the source that is disconnected for a while (a DisplayPort monitor
+  switched off or asleep, a dock, a KVM switch) is the source again once it is back, with its
+  region. The source was lost for good, and a hotkey pressed later in a game recorded nothing.
+- Windows: while recording, the preview shows the last picture of a change that ended (a menu
+  closed, a slide after its transition). When it came less than a fifth of a second after the one
+  before, it stayed out until the window changed again. The recording was right.
+- Windows: the preview of a window, or of a rotated screen, goes on after the graphics driver
+  restarts, as that of other screens does. It stayed on its last picture.
+- Windows: *Display Capture* started just as a game goes full screen, or while Windows asks for
+  permission, tries the screen again for a moment instead of going at once to the capture that
+  shows a game in exclusive full screen as one frozen picture, for the whole recording.
+- Obs Lite starts on the N and KN editions of Windows, which come without Media Foundation: Windows
+  said that MFPlat.DLL was not found. Recording there says that the Media Feature Pack has to be
+  installed, and where.
+- A recording path typed with a space at its end can be recorded to on Windows.
+
+#### Linux
+
+- On Linux, a replay buffer left on for more than about 107 hours in a row no longer loses all its
+  sound from then on.
+- On Linux, stopping the screen sharing from the desktop during a recording or the replay buffer no
+  longer makes Obs Lite ask for it again, or take it up again by itself, once that ended.
+- On Linux, saving a long replay to a slow drive no longer stops after a minute with the file cut
+  short: it goes on for as long as the file is being written.
+- Linux, on Wayland (GNOME, KDE Plasma, Sway): the recording gets every new picture of the screen.
+  Its rate was fixed by the time between the first two pictures: when nothing moved as it started,
+  down to one picture a second for the whole recording. A change just before the screen goes still
+  is no longer recorded up to a second late.
+- Linux with a graphics card that encodes (VA-API), on the same desktops: the recording no longer
+  ends in an error or in garbage after its first pictures.
+- Linux, on Wayland: a single window chosen on GNOME is recorded, previewed and taken in
+  screenshots on its own. It was a small part of a picture as big as its screen, black around it.
+- Linux, on Wayland: stopping the sharing from the desktop's own indicator ends the recording with
+  what was recorded and leaves no source selected. Obs Lite took it for a failure and shared the
+  same screen or window again.
+- Linux, on Sway: a rotated screen is recorded upright.
+- Linux, on Wayland: choosing the screen or window works again after its saved choice was damaged
+  (by a power cut, say). Until the source was added again, every start ended in an error.
+- Linux, on KDE Plasma: Push-to-Talk works every time it is held. Mic/Aux was heard the first time
+  only. On Hyprland, a second press in the same second was lost, and Push-to-Talk was always turned
+  off.
+- Linux: global hotkeys work again after xdg-desktop-portal restarts (an update, a crash), and the
+  status bar says when the desktop takes them away. They stopped without a word, with Mic/Aux
+  silent if Push-to-Talk was set.
+- Linux, *Display Capture* on X11: a screen whose resolution or place changes during a recording
+  goes on being recorded. The recording ended, or went on with another part of the desktop.
+- Linux, *Display Capture* on X11: the chosen screen stays the source when another one is connected
+  and made the main one. That other one was recorded instead, under the first one's name.
+- Linux: the window opens also when the desktop's portal is slow to start or does not answer.
+- Linux: with the chosen webcam unplugged, another one is no longer turned on and recorded in its
+  place (with WirePlumber 0.5, as on Fedora and Arch).
+- Linux, on Wayland: *Show Obs Lite* in the tray menu has the desktop point out the minimized
+  window, which only the desktop can bring back. It did nothing.
+- Linux: in Japanese or Chinese, Obs Lite closed at every start where the system's font for them is
+  a variable one, as on Fedora.
+- Linux: the webcam is asked for its best mode up to 1280 pixels wide at 25 fps or more, also as
+  JPEG, as on Windows. It took the first one the camera offered, often a small or slow one, and a
+  webcam that sends only JPEG did not work.
+- Linux: recordings made with NVENC and a GStreamer older than 1.26 showed wrong colours in some
+  players. The Flatpak brings a newer one and was not affected.
+
+#### macOS
+
+- On macOS, changing the language no longer makes the next start forget the chosen display and its
+  region.
+- On macOS, a recording saved to a network share that cannot do a full sync (F_FULLFSYNC) is no
+  longer reported as failed and left fragmented: an ordinary sync is used there.
+- On macOS, *Mic/Aux* set to the default microphone follows a change of it while Obs Lite runs, and a
+  microphone that is unplugged says so instead of recording silence.
+- On macOS, the audio of an application is captured too when it has no window on screen, or was
+  opened again since the list of applications was made.
+- macOS: a window on another Space, as any full-screen one is while Obs Lite is looked at, could
+  not be recorded and was dropped as the source.
+- macOS: closing the recorded window ends the recording. It could go on with the last picture, as
+  macOS does not always say that the window is gone.
+- macOS: a display that was disconnected or went to sleep is the source again once it is back, with
+  its region, as on Windows. Before, it had to be added again.
+- macOS: the display no longer goes to sleep, which ended the recording, while Obs Lite records or
+  the replay buffer is on.
+- macOS: after the window or the display of the preview changed its size, a region drawn on it
+  recorded another part, and screenshots came out at the old size.
+- macOS: the preview could stay on an old picture of a window that stopped changing while Obs Lite
+  was hidden.
+- macOS: the saved source is still selected when the first look at what can be captured fails, and
+  Obs Lite no longer stops answering for up to 10 seconds when macOS does not answer.
+- macOS: on a keyboard that is not a US one, a hotkey with a letter or a sign was set on the key
+  where a US keyboard has it, not on the one pressed in *Settings*.
+- macOS: recordings larger than 4096×2304, such as those of a 5K display, no longer stop at their
+  first pictures.
+- macOS: an unplugged webcam leaves the recording also when macOS does not say that it stopped, the
+  free space of disks over 16 TB is right, and settings are saved in a home folder on the network.
+- macOS: a recording of a window that is minimized or hidden ends at once and the status bar says
+  why.
+- macOS: the app has its icon again when it is built with Rust 1.100 or later.
 
 ## [0.9.13] - 2026-12-19
 
@@ -1094,7 +1216,8 @@ changes.
 - Minimum supported Rust version: 1.95.
 - Releases ship `THIRD-PARTY-LICENSES.html` with the licenses of the bundled crates.
 
-[Unreleased]: https://github.com/25Dark25/ObsLite/compare/v0.9.13...HEAD
+[Unreleased]: https://github.com/25Dark25/ObsLite/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/25Dark25/ObsLite/compare/v0.9.13...v1.0.0
 [0.9.13]: https://github.com/25Dark25/ObsLite/compare/v0.9.12...v0.9.13
 [0.9.12]: https://github.com/25Dark25/ObsLite/compare/v0.9.11...v0.9.12
 [0.9.11]: https://github.com/25Dark25/ObsLite/compare/v0.9.10...v0.9.11

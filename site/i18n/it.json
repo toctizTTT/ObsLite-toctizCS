@@ -191,7 +191,7 @@
   "faq8_q": "Dove vengono salvate le registrazioni?",
   "faq8_a": "Nella cartella <em>Video</em>, come file MP4 con l'ora di inizio come nome (per esempio <span class='mono'>2026-10-16 13-45-02.mp4</span>). Puoi cambiare cartella in <em>Impostazioni › Uscita</em>.",
   "faq9_q": "Obs Lite raccoglie dati?",
-  "faq9_a": "No. Su Windows chiede soltanto a GitHub, all'avvio, se c'è una versione più recente, e puoi disattivarlo in <em>Impostazioni › General</em>. Il Flatpak per Linux non ha alcun accesso alla rete.",
+  "faq9_a": "No. Su Windows chiede soltanto a GitHub, all'avvio, se c'è una versione più recente, e puoi disattivarlo in <em>Impostazioni › Generale</em>. Il Flatpak per Linux non ha alcun accesso alla rete.",
   "faq10_q": "Funziona su Windows 10?",
   "faq10_a": "Sì. Un utente lo ha usato per registrare per ore su Windows 10 22H2 senza problemi. Una differenza: con Cattura finestra, Windows 10 disegna un bordo giallo attorno alla finestra catturata sullo schermo (non nella registrazione) e le app non possono toglierlo. Non c'è bordo finché la finestra occupa tutto lo schermo (un gioco a schermo intero), né con Cattura schermo.",
   "cta_title": "Dai una pausa al tuo PC.",

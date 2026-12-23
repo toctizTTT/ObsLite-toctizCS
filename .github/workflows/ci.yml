@@ -109,14 +109,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The base plugins (videoconvert, appsrc, videotestsrc…) are what obs-lite needs at run
+      # The base and good plugins (videoconvert, appsrc, videoflip…) are what obs-lite needs at run
       # time; the tests build real pipelines with them. PipeWire also exercises the camera
       # provider's disconnected-connection regression test, without needing a desktop.
       - name: Install GStreamer
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-base gstreamer1.0-pipewire
+          sudo apt-get install -y --no-install-recommends libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-pipewire
       - name: Install Rust ${{ matrix.toolchain }}
         env:
           TOOLCHAIN: ${{ matrix.toolchain }}
@@ -176,6 +176,7 @@ jobs:
           /bin/dash -n packaging/macos/install.sh
           sh packaging/macos/install.sh
           app="/Applications/Obs Lite.app"
+          [ -s "$app/Contents/Resources/obs-lite.icns" ]
           codesign --verify --strict "$app"
           codesign -d -r- "$app" 2>/dev/null | grep 'designated => cdhash'
           sh packaging/macos/install.sh | tee second.log

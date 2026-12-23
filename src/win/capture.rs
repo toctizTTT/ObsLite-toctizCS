@@ -22,19 +22,19 @@ use windows::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId,
 use windows::Win32::System::WinRT::{CreateDispatcherQueueController, DQTAT_COM_NONE, DQTYPE_THREAD_CURRENT, DispatcherQueueOptions};
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, EnumChildWindows, GW_HWNDPREV, GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetMessageW, GetWindow, GetWindowLongPtrW,
-    GetWindowRect, IsIconic, IsWindow, IsWindowVisible, KillTimer, MSG, PM_REMOVE, PeekMessageW, PostQuitMessage, PostThreadMessageW,
+    EDD_GET_DEVICE_INTERFACE_NAME, GetWindowRect, IsIconic, IsWindow, IsWindowVisible, KillTimer, MSG, PM_REMOVE, PeekMessageW, PostQuitMessage, PostThreadMessageW,
     GetWindowThreadProcessId, SetTimer, TranslateMessage, WM_QUIT, WM_TIMER, WS_EX_LAYERED, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
     WS_EX_TRANSPARENT,
 };
 use windows_capture::d3d11::create_d3d_device;
 use windows_future::AsyncActionCompletedHandler;
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
-use windows::Win32::Graphics::Gdi::{GetWindowRgnBox, RGN_ERROR, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromWindow};
+use windows::Win32::Graphics::Gdi::{GetWindowRgnBox, DISPLAY_DEVICEW, EnumDisplayDevicesW, MONITORINFOEXW,  HMONITOR, RGN_ERROR, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromWindow};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_CPU_ACCESS_READ, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
     D3D11_USAGE_STAGING, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread, ID3D11Texture2D,
 };
-use windows::core::{BOOL, Interface};
+use windows::core::{BOOL, Interface, PCWSTR};
 use windows_capture::window::Window;
 
 use super::duplication::{Duplication, OnFrame, Screen, device_for};
@@ -52,6 +52,22 @@ type Size = (u32, u32);
 
 /// Lists capturable monitors and top-level windows (excluding our own).
 pub fn list_sources() -> Vec<Source> {
+    let mut out = list_displays();
+    let own_pid = std::process::id();
+    for w in Window::enumerate().unwrap_or_default() {
+        let Ok(title) = w.title() else { continue };
+        if title.trim().is_empty() || w.process_id().ok() == Some(own_pid) || cloaked(&w) {
+            continue;
+        }
+        // app.rs finds a saved window again by the executable after the last " — ".
+        let process = w.process_id().ok().and_then(process_exe).unwrap_or_default();
+        out.push(Source { id: SourceId::Window(w.as_raw_hwnd() as isize), label: format!("{title} — {process}") });
+    }
+    out
+}
+
+/// Lists capturable monitors.
+pub fn list_displays() -> Vec<Source> {
     let mut out = Vec::new();
     for (i, m) in Monitor::enumerate().unwrap_or_default().into_iter().enumerate() {
         let (w, h) = (m.width().unwrap_or(0), m.height().unwrap_or(0));
@@ -67,17 +83,28 @@ pub fn list_sources() -> Vec<Source> {
     if let Some(i) = out.iter().position(|s| Some(s.id) == primary) {
         out[..=i].rotate_right(1);
     }
-    let own_pid = std::process::id();
-    for w in Window::enumerate().unwrap_or_default() {
-        let Ok(title) = w.title() else { continue };
-        if title.trim().is_empty() || w.process_id().ok() == Some(own_pid) || cloaked(&w) {
-            continue;
-        }
-        // app.rs finds a saved window again by the executable after the last " — ".
-        let process = w.process_id().ok().and_then(process_exe).unwrap_or_default();
-        out.push(Source { id: SourceId::Window(w.as_raw_hwnd() as isize), label: format!("{title} — {process}") });
-    }
     out
+}
+
+/// What tells the monitor from any other while it is connected and when it is back, when Windows
+/// gives it another handle and maybe another number: two of the same model have the same name.
+pub fn display_id(monitor: isize) -> Option<String> {
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+    let mut device = DISPLAY_DEVICEW { cb: size_of::<DISPLAY_DEVICEW>() as u32, ..Default::default() };
+    unsafe {
+        GetMonitorInfoW(HMONITOR(monitor as *mut _), &mut info.monitorInfo).ok().ok()?;
+        EnumDisplayDevicesW(PCWSTR(info.szDevice.as_ptr()), 0, &mut device, EDD_GET_DEVICE_INTERFACE_NAME).ok().ok()?;
+    }
+    let id = device.DeviceID;
+    let len = id.iter().position(|&c| c == 0).unwrap_or(id.len());
+    (len > 0).then(|| String::from_utf16_lossy(&id[..len]))
+}
+
+/// Whether the monitor is still connected.
+pub fn display_connected(monitor: isize) -> bool {
+    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    unsafe { GetMonitorInfoW(HMONITOR(monitor as *mut _), &mut info) }.as_bool()
 }
 
 /// Whether the window is still open.
@@ -166,6 +193,10 @@ pub struct Shared {
     pub window: AtomicIsize,
     /// A frame was saved while the preview was hidden.
     preview_stale: AtomicBool,
+    /// When the last frame came that was left out of the preview, as its next picture was not due
+    /// yet, in milliseconds since `created` (0: none since the last picture).
+    preview_behind: AtomicU64,
+    created: Instant,
     pub frames: AtomicU64,
     /// Drives video and audio timestamps. A pause leaves it running: only the file leaves it out.
     pub clock: Arc<Clock>,
@@ -196,6 +227,8 @@ impl Shared {
             preview_hidden: AtomicBool::new(false),
             window: AtomicIsize::new(0),
             preview_stale: AtomicBool::new(false),
+            preview_behind: AtomicU64::new(0),
+            created: Instant::now(),
             frames: AtomicU64::new(0),
             clock: Arc::new(Clock::new()),
             encoder_ready: Arc::new(AtomicBool::new(false)),
@@ -211,6 +244,11 @@ impl Shared {
             last_frame: Mutex::new(None),
             repaint,
         }
+    }
+
+    /// Time since the session was made, in milliseconds.
+    fn millis(&self) -> u64 {
+        self.created.elapsed().as_millis() as u64
     }
 }
 
@@ -276,7 +314,6 @@ struct WindowCapture {
 struct WindowOptions {
     fps: u32,
     cursor: bool,
-    interval: MinimumUpdateIntervalSettings,
 }
 
 impl WindowCapture {
@@ -340,8 +377,7 @@ fn capture_window(window: HWND, options: &WindowOptions, sink: Sink, stop: &Atom
     };
     let controller = unsafe { CreateDispatcherQueueController(queue) }.map_err(|e| e.to_string())?;
     // On the graphics card of the window's screen, which can duplicate it (a laptop with two).
-    let monitor = unsafe { MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST) };
-    let (device, context) = match device_for(monitor.0 as isize) {
+    let (device, context) = match device_for(monitor_of(window)) {
         Ok(d) => d,
         Err(_) => create_d3d_device().map_err(|e| e.to_string())?,
     };
@@ -400,7 +436,9 @@ fn capture_window(window: HWND, options: &WindowOptions, sink: Sink, stop: &Atom
             break Ok(());
         }
         let failed = Arc::new(parking_lot::Mutex::new(None));
-        let capture = match capture_with_border(window, options, &device, &context, &handler, thread_id, &failed) {
+        let monitor = monitor_of(window);
+        let interval = update_interval(options.fps, monitor);
+        let capture = match capture_with_border(window, options, interval, &device, &context, &handler, &failed) {
             Ok(c) => c,
             // Closing: it ends as when it closes during the capture.
             Err(_) if !window_open(window.0 as isize) || unsafe { !IsWindowVisible(window).as_bool() } => {
@@ -412,11 +450,22 @@ fn capture_window(window: HWND, options: &WindowOptions, sink: Sink, stop: &Atom
         if let Some(s) = started.take() {
             let _ = s.send(thread_id);
         }
-        let fills = pump(|| fills_screen(window).is_some_and(|m| may_duplicate(no_duplication, m)));
+        // The graphics driver restarted: Windows sends no more frames, and says nothing.
+        let lost = || unsafe { device.GetDeviceRemovedReason() }.err();
+        let again = || {
+            fills_screen(window).is_some_and(|m| may_duplicate(no_duplication, m))
+                // Moved to a screen with another refresh rate: started again with its interval.
+                || (monitor_of(window) != monitor && update_interval(options.fps, monitor_of(window)) != interval)
+        };
+        let fills = pump(again, || lost().is_some());
         // Set when Windows stopped the capture (the window closed) or a picture could not be used.
         let ended = capture.halt_handle().load(Ordering::Relaxed);
         capture.stop_capture();
         if let Some(e) = failed.lock().take() {
+            break Err(e.to_string());
+        }
+        if let Some(e) = lost() {
+            handler.lock().0.ended();
             break Err(e.to_string());
         }
         // Stopped by Windows while the window is still open and fills its screen: duplicated.
@@ -429,6 +478,11 @@ fn capture_window(window: HWND, options: &WindowOptions, sink: Sink, stop: &Atom
     }
     shut_down(&controller);
     result
+}
+
+/// The monitor a window is on, or the nearest.
+fn monitor_of(window: HWND) -> isize {
+    unsafe { MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST) }.0 as isize
 }
 
 /// Whether a duplication of `monitor` may be tried.
@@ -444,10 +498,10 @@ fn may_duplicate(no_duplication: NoDuplication, monitor: isize) -> bool {
 fn capture_with_border(
     window: HWND,
     options: &WindowOptions,
+    interval: MinimumUpdateIntervalSettings,
     device: &ID3D11Device,
     context: &ID3D11DeviceContext,
     handler: &Arc<parking_lot::Mutex<Handler>>,
-    thread_id: u32,
     failed: &Arc<parking_lot::Mutex<Option<BoxError>>>,
 ) -> Result<GraphicsCaptureApi, String> {
     let cursor = if options.cursor { CursorCaptureSettings::WithCursor } else { CursorCaptureSettings::WithoutCursor };
@@ -461,10 +515,10 @@ fn capture_with_border(
             cursor,
             border,
             SecondaryWindowSettings::Default,
-            options.interval,
+            interval,
             DirtyRegionSettings::Default,
             ColorFormat::Bgra8,
-            thread_id,
+            unsafe { GetCurrentThreadId() },
             failed.clone(),
         )
         .map_err(|e| e.to_string())?;
@@ -475,15 +529,19 @@ fn capture_with_border(
 }
 
 /// Handles the thread's messages until it is told to quit (false: the window closed, a picture
-/// could not be used, or the capture is stopped) or, looking on the timer, `fills` says yes twice
-/// in a row (true): not while a window grows from the taskbar to full screen.
-fn pump(fills: impl Fn() -> bool) -> bool {
+/// could not be used, or the capture is stopped) or, looking on the timer, `lost` says yes (false)
+/// or `fills` does twice in a row (true): not while a window grows from the taskbar to full screen,
+/// or is being moved.
+fn pump(fills: impl Fn() -> bool, lost: impl Fn() -> bool) -> bool {
     let mut message = MSG::default();
     let mut looks = 0;
     loop {
         match unsafe { GetMessageW(&mut message, None, 0, 0) }.0 {
             -1 | 0 => return false,
             _ if message.message == WM_TIMER && message.hwnd.is_invalid() => {
+                if lost() {
+                    return false;
+                }
                 looks = if fills() { looks + 1 } else { 0 };
                 if looks == 2 {
                     return true;
@@ -753,6 +811,8 @@ impl Sink {
             if (kept || (!lasting && self.last_copy_at.is_some())) && self.flags.preview_interval.is_some() {
                 shared.preview_stale.store(true, Ordering::Release);
             }
+        } else if kept && self.flags.preview_interval.is_some() {
+            shared.preview_behind.store(shared.millis().max(1), Ordering::Release);
         }
         Ok(())
     }
@@ -782,6 +842,7 @@ impl Sink {
             let mut preview = shared.preview.lock().unwrap();
             let changed = crate::capture::set_preview(&mut preview, rgba, size);
             shared.preview_stale.store(false, Ordering::Release);
+            shared.preview_behind.store(0, Ordering::Release);
             drop(preview);
             if changed && let Some(ctx) = &shared.repaint {
                 crate::capture::repaint_for_picture(ctx);
@@ -936,7 +997,7 @@ impl Session {
             }
         }
         if let SourceId::Window(window) = opts.source {
-            let options = WindowOptions { fps: opts.fps, cursor: opts.cursor, interval: update_interval(opts.fps) };
+            let options = WindowOptions { fps: opts.fps, cursor: opts.cursor };
             let capture = WindowCapture::start(window, options, flags(&opts, &shared))?;
             return Ok(Self { control: Some(Control::Window(capture)), shared });
         }
@@ -948,9 +1009,17 @@ impl Session {
         Ok(Self { control: Some(Control::Wgc(control)), shared })
     }
 
-    /// The capture thread exited (source closed or handler error).
+    /// The capture thread exited (source closed or handler error), or no more pictures can come.
     pub fn is_finished(&self) -> bool {
-        self.control.as_ref().is_none_or(Control::is_finished)
+        self.control.as_ref().is_none_or(Control::is_finished) || self.lost().is_some()
+    }
+
+    /// Why Windows Graphics Capture of a screen sends no more pictures: the graphics driver
+    /// restarted, of which it says nothing. The other captures end by themselves.
+    fn lost(&self) -> Option<String> {
+        let Some(Control::Wgc(_)) = &self.control else { return None };
+        let last = self.shared.last_frame.lock().unwrap();
+        unsafe { last.as_ref()?.0.device.GetDeviceRemovedReason() }.err().map(|e| e.to_string())
     }
 
     /// Size of the source, once a frame has arrived.
@@ -985,9 +1054,18 @@ impl Session {
         read_back(last).map_err(|e| e.to_string())
     }
 
-    /// A still source may never send another frame to replace a preview it updated while hidden.
-    pub fn refresh_preview_if_needed(&self) {
+    /// A still source may never send another frame to replace a preview it updated while hidden, or
+    /// before the next picture was due (one every `interval`): the end of a change was left out.
+    pub fn refresh_preview_if_needed(&self, interval: Duration) {
         let shared = &self.shared;
+        // While frames keep coming, the next picture due shows them.
+        let behind = shared.preview_behind.load(Ordering::Acquire);
+        if behind != 0
+            && Duration::from_millis(shared.millis().saturating_sub(behind)) > interval
+            && shared.preview_behind.compare_exchange(behind, 0, Ordering::AcqRel, Ordering::Relaxed).is_ok()
+        {
+            shared.preview_stale.store(true, Ordering::Release);
+        }
         if !shared.preview_stale.load(Ordering::Acquire) || REFRESHING_PREVIEW.swap(true, Ordering::AcqRel) {
             return;
         }
@@ -1011,7 +1089,7 @@ impl Session {
     /// Stops capturing and hands back the encoder (if recording) so it can be finalized.
     /// The error is whatever made the capture thread exit, if anything.
     pub fn stop(mut self) -> (Option<Encoder>, Option<String>) {
-        let mut error = None;
+        let mut error = self.lost();
         if let Some(control) = self.control.take()
             && let Err(e) = control.stop()
         {
@@ -1111,7 +1189,7 @@ fn start_with_border(
         cursor,
         border,
         SecondaryWindowSettings::Default,
-        update_interval(opts.fps),
+        update_interval(opts.fps, monitor),
         DirtyRegionSettings::Default,
         ColorFormat::Bgra8,
         flags(opts, shared),
@@ -1119,14 +1197,26 @@ fn start_with_border(
     .map_err(|e| e.to_string())
 }
 
-/// Asking for fewer frames saves work, but only Windows 11 24H2 and later can: elsewhere the
-/// capture would not start at all.
-fn update_interval(fps: u32) -> MinimumUpdateIntervalSettings {
+/// Asking for fewer frames than `monitor` shows saves work, but only Windows 11 24H2 and later can:
+/// elsewhere the capture would not start at all.
+fn update_interval(fps: u32, monitor: isize) -> MinimumUpdateIntervalSettings {
     if min_interval_supported() {
-        MinimumUpdateIntervalSettings::Custom(Duration::from_secs_f64(1.0 / fps.max(1) as f64))
+        MinimumUpdateIntervalSettings::Custom(frame_interval(fps, Monitor::from_raw_hmonitor(monitor as *mut _).refresh_rate().ok()))
     } else {
         MinimumUpdateIntervalSettings::Default
     }
+}
+
+/// The least time between two frames, for at least `fps` a second. They only come as the screen
+/// refreshes, `refresh` times a second (some rates are told rounded down: 119 for 119.88): asked
+/// for exactly 1/fps, a 144 Hz screen gave every third one, 48 a second instead of 60. So it is
+/// half a refresh short of the last one that is enough.
+fn frame_interval(fps: u32, refresh: Option<u32>) -> Duration {
+    let fps = fps.max(1);
+    // Windows says 0 or 1 for a rate it does not know.
+    let refresh = refresh.filter(|&r| r > 1).unwrap_or(fps);
+    let every = ((refresh + 1) / fps).max(1);
+    Duration::from_secs_f64((f64::from(every) - 0.5) / f64::from(refresh))
 }
 
 /// A child window, as (class, process id, executable).
@@ -1223,13 +1313,24 @@ mod tests {
         sink.frame(&device, &context, &make_texture([0, 255, 0, 255]), false).unwrap();
         assert_eq!(color().as_deref(), Some([0, 0, 255, 255].as_slice()));
         shared.preview_hidden.store(false, Ordering::Release);
-        session.refresh_preview_if_needed();
-
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while REFRESHING_PREVIEW.load(Ordering::Acquire) && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(5));
-        }
+        let refresh = |interval| {
+            session.refresh_preview_if_needed(interval);
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while REFRESHING_PREVIEW.load(Ordering::Acquire) && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+        refresh(Duration::from_millis(67));
         assert_eq!(color().as_deref(), Some([0, 255, 0, 255].as_slice()));
+
+        // A frame before the next picture is due, and then none: the preview kept the one before.
+        sink.next_preview = Some(Instant::now() + Duration::from_secs(60));
+        sink.frame(&device, &context, &make_texture([0, 0, 255, 255]), false).unwrap();
+        refresh(Duration::from_secs(60));
+        assert_eq!(color().as_deref(), Some([0, 255, 0, 255].as_slice()), "read back while more may come");
+        thread::sleep(Duration::from_millis(5));
+        refresh(Duration::ZERO);
+        assert_eq!(color().as_deref(), Some([255, 0, 0, 255].as_slice()));
     }
 
     #[test]
@@ -1267,6 +1368,26 @@ mod tests {
         assert_eq!(session.snapshot().unwrap(), (1, 1, vec![0, 255, 0, 255]));
         let duplicated = LastFrame { device: device.clone(), context: context.clone(), texture: picture, size: (1, 1), copy: false };
         assert_eq!(read_back(&duplicated).unwrap(), (1, 1, vec![0, 0, 255, 255]), "the duplication's picture is unchanged");
+    }
+
+    #[test]
+    fn a_window_gives_at_least_the_frames_asked_for() {
+        // How many a second come when they are let through on a refresh at least `interval` after the last.
+        let given = |fps: u32, refresh: f64, interval: Duration| {
+            let every = (interval.as_secs_f64() * refresh).ceil().max(1.0);
+            let given = refresh / every;
+            assert!(given >= f64::from(fps).min(refresh) - 0.1, "{given} at {fps} fps on {refresh} Hz");
+            given
+        };
+        for refresh in [59.94, 60.0, 75.0, 100.0, 119.88, 120.0, 143.98, 144.0, 165.0, 240.0, 360.0] {
+            for fps in [5, 30, 60, 120] {
+                let given = given(fps, refresh, frame_interval(fps, Some(refresh as u32)));
+                assert!(given < 2.0 * f64::from(fps), "far more than asked for: {given} at {fps} fps on {refresh} Hz");
+            }
+        }
+        // A rate Windows does not know.
+        given(60, 75.0, frame_interval(60, None));
+        given(60, 75.0, frame_interval(60, Some(1)));
     }
 
     #[test]
@@ -1430,6 +1551,24 @@ mod tests {
             assert_eq!(hidden, None);
             assert_eq!(closed, None);
         }
+    }
+
+    #[test]
+    fn a_lost_graphics_device_ends_the_wait_for_messages() {
+        thread::spawn(|| {
+            let timer = unsafe { SetTimer(None, 0, 10, None) };
+            let looks = std::cell::Cell::new(0);
+            let lost = || {
+                looks.set(looks.get() + 1);
+                looks.get() == 3
+            };
+            assert!(!pump(|| false, lost), "taken for a window that fills its screen");
+            assert_eq!(looks.get(), 3);
+            assert!(pump(|| true, || false));
+            let _ = unsafe { KillTimer(None, timer) };
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]

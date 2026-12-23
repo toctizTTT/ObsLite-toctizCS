@@ -221,7 +221,7 @@ pub fn capture(device: &str, shared: &CameraShared, repaint: Option<&eframe::egu
                 }
             }
             // Unplugged, or taken by another application.
-            Err(_) if !unsafe { session.isRunning() } => {
+            Err(_) if !unsafe { session.isRunning() && camera.isConnected() } => {
                 result = Err(tr!("la cámara dejó de enviar imágenes", "the camera stopped sending pictures").to_owned());
                 break;
             }

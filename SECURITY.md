@@ -71,8 +71,10 @@ obs-lite has not been audited. Most of the code was written with an AI coding as
 no independent review. It uses `unsafe` Rust to call Windows APIs directly (Direct3D 11, Media
 Foundation, COM and a few Win32 functions), all in `src/win/`; in the experimental macOS build,
 Apple's frameworks (ScreenCaptureKit, VideoToolbox, AudioToolbox, AVFoundation, Core Audio, Core
-Media, Core Video and Core Foundation) through the `objc2` crates, all in `src/mac/`; plus one
-`getrusage` call in `src/linux/sys.rs`.
+Media, Core Video and Core Foundation) through the `objc2` crates, all in `src/mac/`, plus one
+`fsync` call in `src/mp4.rs`; and, on Linux, a few C library calls: `getrusage`, `statvfs` and
+`statfs` in `src/linux/sys.rs`, and the shared memory X11 screens are read through in
+`src/linux/x11.rs`.
 
 Automated checks, none of which replaces a review:
 

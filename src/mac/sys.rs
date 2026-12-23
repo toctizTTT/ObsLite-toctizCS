@@ -30,14 +30,13 @@ pub fn process_cpu_time() -> Option<u64> {
 pub fn free_space(dir: &Path) -> Option<u64> {
     use std::os::unix::ffi::OsStrExt;
     let c_path = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
-    let mut info = std::mem::MaybeUninit::<libc::statvfs>::uninit();
-    if unsafe { libc::statvfs(c_path.as_ptr(), info.as_mut_ptr()) } != 0 {
+    // Not statvfs, whose 32-bit count starts again from 0 at 16 TB.
+    let mut info = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    if unsafe { libc::statfs(c_path.as_ptr(), info.as_mut_ptr()) } != 0 {
         return None;
     }
     let info = unsafe { info.assume_init() };
-    // The field types differ between systems.
-    #[allow(clippy::unnecessary_cast)]
-    (info.f_blocks > 0).then(|| info.f_bavail as u64 * info.f_frsize as u64)
+    (info.f_blocks > 0).then(|| info.f_bavail * u64::from(info.f_bsize))
 }
 
 /// The local date and time: year, month, day, hour, minute, second.

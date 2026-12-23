@@ -213,7 +213,8 @@ impl CameraDrag {
         let (x, y, w, h) = (self.from.0 as f32, self.from.1 as f32, self.from.2 as f32, self.from.3 as f32);
         if self.resize {
             // The corner follows the pointer, the camera keeping its aspect and its top left.
-            let width = (w + (moved.x + moved.y * w / h) / 2.0).max(1.0);
+            // No wider than fits: past that only its place changed, and it slid to the edge.
+            let width = (w + (moved.x + moved.y * w / h) / 2.0).min(camera::widest(area, w / h)).max(1.0);
             Place::at(area, (x, y), (width, width * h / w))
         } else {
             Place::at(area, (x + moved.x, y + moved.y), (w, h))
@@ -226,6 +227,19 @@ struct KeptReplay {
     outputs: Arc<Mutex<Outputs>>,
     /// Where it was last asked to be saved.
     path: Option<PathBuf>,
+}
+
+/// A selected display that was disconnected.
+#[cfg(not(target_os = "linux"))]
+struct DisplayGone {
+    /// Its `display_id`.
+    id: String,
+    /// It was the saved source.
+    saved: bool,
+    /// When it is looked for next.
+    next: Instant,
+    /// What the status bar said of it, no longer so once it is back.
+    said: String,
 }
 
 /// The selected window was closed (see `App::follow_window`).
@@ -252,6 +266,9 @@ struct CpuMeter {
 struct DiskMeter {
     checked: Option<Instant>,
     free: Option<u64>,
+    /// The answer to come. Not waited for: a network drive that stops answering takes many
+    /// seconds, which would hold the window up, and Stop with it.
+    asked: Option<Receiver<Option<u64>>>,
 }
 
 /// Less free space than this is shown as a warning while recording.
@@ -306,6 +323,20 @@ pub struct App {
     texture_seq: Option<u64>,
     /// The selected window was closed: a new one of the same name is looked for.
     window_gone: Option<WindowGone>,
+    /// The selected display was disconnected: it is looked for until it is back.
+    #[cfg(not(target_os = "linux"))]
+    display_gone: Option<DisplayGone>,
+    /// The selected display's `display_id`.
+    #[cfg(not(target_os = "linux"))]
+    display_id: Option<String>,
+    /// The one that came back, until its preview works: on macOS a capture that cannot start says so
+    /// only a moment later.
+    #[cfg(target_os = "macos")]
+    display_back: Option<DisplayGone>,
+    /// The preview was started again after a recording, whose place the status bar shows.
+    preview_after_saving: bool,
+    /// What the status bar said of the last source that was lost, no longer so with another one.
+    source_lost_said: Option<String>,
     /// The process of the window last selected, to know its new one by.
     #[cfg(not(target_os = "linux"))]
     window_owner: Option<u32>,
@@ -315,7 +346,10 @@ pub struct App {
     listing: u64,
     #[cfg(target_os = "macos")]
     pick_pending: bool,
-    /// When the preview of a display that broke off was last started again (see `retry_display`).
+    /// A listing that failed is asked for again then, this many times more at most.
+    #[cfg(target_os = "macos")]
+    list_again: (Option<Instant>, u32),
+    /// When a preview that broke off was last started again (see `retry_display`).
     display_retried: Option<Instant>,
     /// Choosing a region on the preview, and the drag in progress (start, end).
     picking_region: bool,
@@ -338,6 +372,9 @@ pub struct App {
     bound_actions: Arc<Mutex<Vec<Action>>>,
     /// A push-to-talk hotkey is registered: Mic/Aux is heard only while it is held.
     push_to_talk: bool,
+    /// Push-to-talk was turned off because the desktop said it has no key. A press of it says
+    /// otherwise (Hyprland never tells which key a shortcut has) and turns it on again.
+    talk_keyless: bool,
     /// Each push-to-talk hotkey (first and second combination) is held.
     talking: [bool; 2],
     /// The indexes, among the bound hotkeys, of the push-to-talk ones that were registered.
@@ -373,6 +410,8 @@ pub struct App {
     repairing: Option<JoinHandle<(PathBuf, std::io::Result<bool>)>>,
     /// Files being written in the background (a stopped recording, a replay).
     jobs: Vec<JoinHandle<Status>>,
+    /// Why the recordings' folder could not be opened, once it is known (see `show_recordings`).
+    folder_error: Option<Receiver<String>>,
     /// Output files named this run, which may not exist yet.
     named: HashSet<PathBuf>,
     /// Whether the active encoder's hardware/software status has been checked for fallback warning.
@@ -441,12 +480,22 @@ impl App {
             texture: None,
             texture_seq: None,
             window_gone: None,
+            #[cfg(target_os = "macos")]
+            display_back: None,
+            preview_after_saving: false,
+            source_lost_said: None,
+            #[cfg(not(target_os = "linux"))]
+            display_gone: None,
+            #[cfg(not(target_os = "linux"))]
+            display_id: None,
             #[cfg(not(target_os = "linux"))]
             window_owner: None,
             #[cfg(target_os = "macos")]
             listing: 0,
             #[cfg(target_os = "macos")]
             pick_pending: false,
+            #[cfg(target_os = "macos")]
+            list_again: (None, 3),
             display_retried: None,
             picking_region: false,
             preview_was_off: false,
@@ -462,6 +511,7 @@ impl App {
             hotkeys_bound: false,
             bound_actions,
             push_to_talk: false,
+            talk_keyless: false,
             talking: [false; 2],
             talk_bindings: Vec::new(),
             native_window: crate::platform::sys::window_handle(cc),
@@ -483,6 +533,7 @@ impl App {
             to_repair: VecDeque::new(),
             repairing: None,
             jobs: Vec::new(),
+            folder_error: None,
             named: HashSet::new(),
             encoder_checked: false,
         };
@@ -659,13 +710,8 @@ impl App {
             }
             None => {
                 self.selected = self.sources.first().map(|s| s.id);
-                // A region belongs to the source it was drawn on, and is kept for it; but a listing that failed (no
-                // Screen Recording permission on macOS) says nothing of whether that one is gone.
-                #[cfg(target_os = "macos")]
-                let failed = capture::listing().1.is_some();
-                #[cfg(not(target_os = "macos"))]
-                let failed = false;
-                if !failed && let Some(region) = self.config.region.take() {
+                // A region belongs to the source it was drawn on, and is kept for it.
+                if let Some(region) = self.config.region.take() {
                     self.config.absent_region = Some(region);
                 }
             }
@@ -698,13 +744,20 @@ impl App {
         self.selected = Some(id);
         #[cfg(not(target_os = "linux"))]
         {
-            self.window_owner = None;
+            (self.display_gone, self.display_id, self.window_owner) = (None, None, None);
         }
+        #[cfg(target_os = "macos")]
+        {
+            (self.pick_pending, self.display_back) = (false, None);
+        }
+        self.preview_after_saving = false;
         // A region belongs to the source it was drawn on.
         (self.config.region, self.config.absent_region) = (None, None);
         self.config.source_label = self.selected_source().map(|s| s.label.clone());
-        // The last picture is of the previous source.
+        // The last picture is of the previous source, and so is the message that it was gone.
         self.texture = None;
+        let said = self.source_lost_said.take();
+        self.status.take_if(|s| said.as_ref() == Some(&s.text));
         self.restart_preview(ctx);
     }
 
@@ -870,6 +923,12 @@ impl App {
         if let SourceId::Window(w) = source {
             self.window_owner = capture::window_owner(w);
         }
+        #[cfg(not(target_os = "linux"))]
+        if let SourceId::Monitor(m) = source
+            && let Some(id) = crate::platform::capture::display_id(m)
+        {
+            self.display_id = Some(id);
+        }
         let opts = SessionOptions {
             source,
             fps: self.config.preview_fps,
@@ -931,11 +990,76 @@ impl App {
     /// The selected source cannot be captured (e.g. its window was closed): stop showing
     /// it as the source and drop its last frame from the preview.
     fn source_lost(&mut self, message: String) {
+        #[cfg(not(target_os = "linux"))]
+        if matches!(self.selected, Some(SourceId::Monitor(m)) if !crate::platform::capture::display_connected(m)) {
+            // One that stands in for the saved source stays that.
+            let saved = self.on_saved_source();
+            self.display_gone = self.display_id.clone().map(|id| DisplayGone { id, saved, next: Instant::now(), said: message.clone() });
+        }
         self.preview = None;
         self.selected = None;
         self.texture = None;
         self.texture_seq = None;
+        self.source_lost_said = Some(message.clone());
         self.set_status(message, None, true);
+    }
+
+    /// Selects the display that was disconnected if it is back. A monitor on DisplayPort goes also
+    /// when it is switched off or sleeps, and one on a dock or a KVM switch with it: a hotkey
+    /// pressed later in a game recorded nothing.
+    #[cfg(not(target_os = "linux"))]
+    fn find_display(&mut self) -> bool {
+        use crate::platform::capture::{display_id, list_displays};
+        let Some(gone) = &self.display_gone else { return false };
+        let is_it = |s: &Source| matches!(s.id, SourceId::Monitor(m) if display_id(m).as_ref() == Some(&gone.id));
+        let (back, others): (Vec<Source>, Vec<Source>) = list_displays().into_iter().partition(is_it);
+        // The saved source it stood in for goes first, with its region.
+        let label = self.config.source_label.as_deref().filter(|_| !gone.saved);
+        let saved = label.and_then(|label| saved_source(&others, label)).cloned();
+        if saved.is_some() {
+            self.config.region = self.config.region.or(self.config.absent_region.take());
+        }
+        let is_saved = gone.saved || saved.is_some();
+        let Some(back) = saved.or(back.into_iter().next()) else { return false };
+        let (id, label) = (back.id, back.label.clone());
+        // Its number or its size may be others now.
+        if is_saved && self.config.source_label.is_some() {
+            self.config.source_label = Some(label);
+        }
+        self.status.take_if(|s| s.text == gone.said);
+        #[cfg(target_os = "macos")]
+        {
+            self.display_back = self.display_gone.take();
+        }
+        self.display_gone = None;
+        self.refresh_source_list();
+        // Not in the last listing, on macOS: the new one is still being made.
+        if !self.sources.iter().any(|s| s.id == id) {
+            self.sources.push(back);
+        }
+        self.selected = Some(id);
+        true
+    }
+
+    /// Looks for the display that was disconnected every few seconds, and shows it once it is back.
+    #[cfg(not(target_os = "linux"))]
+    fn follow_display(&mut self, ctx: &egui::Context) {
+        const EVERY: Duration = Duration::from_secs(5);
+        let now = Instant::now();
+        let Some(gone) = self.display_gone.as_mut().filter(|gone| now >= gone.next) else { return };
+        gone.next = now + EVERY;
+        let (id, saved) = (gone.id.clone(), gone.saved);
+        if self.find_display() {
+            self.restart_preview(ctx);
+            // Back, but not to be captured yet.
+            if self.selected.is_none() {
+                let said = self.status.as_ref().map(|s| s.text.clone()).unwrap_or_default();
+                self.display_gone = Some(DisplayGone { id, saved, next: now + EVERY, said });
+            }
+        }
+        if self.display_gone.is_some() {
+            ctx.request_repaint_after(EVERY);
+        }
     }
 
     fn handle(&mut self, ctx: &egui::Context, action: Action) {
@@ -966,6 +1090,9 @@ impl App {
                 self.apply_mic_gain();
             }
             Action::Talk(n, down) => {
+                if down && self.talk_keyless {
+                    self.set_push_to_talk(true);
+                }
                 self.talking[n] = down;
                 self.apply_mic_gain();
             }
@@ -979,7 +1106,14 @@ impl App {
         let before = (self.is_recording(), self.is_replaying());
         // Out of the way, so that an error found there after is this hotkey's.
         let shown = self.status.take();
+        #[cfg(not(target_os = "linux"))]
+        let gone = self.display_gone.as_ref().map(|gone| gone.said.clone());
         self.handle(ctx, action);
+        // The display it said was gone is back.
+        #[cfg(not(target_os = "linux"))]
+        let shown = shown.filter(|s| self.display_gone.is_some() || Some(&s.text) != gone.as_ref());
+        // Push-to-talk has a key after all.
+        let shown = shown.filter(|s| self.talk_keyless || s.text != talk_without_a_key());
         let after = (self.is_recording(), self.is_replaying());
         let error = self.status.as_ref().filter(|s| s.error).map(|s| (s.text.clone(), false));
         // Starting a recording clears the message on purpose.
@@ -1046,6 +1180,25 @@ impl App {
         session.shared.outputs.lock().unwrap().set_replay_with_limit(Some(self.config.replay_seconds), Some(max_bytes));
         *replay = true;
         self.kept_replay = None;
+    }
+
+    /// Opens the recordings' folder, made now if nothing has been saved in it yet: the file manager
+    /// opened another one, or none, without a word. Not waited for, as in `DiskMeter`, and nor does
+    /// exit, unlike with `spawn_job`.
+    fn show_recordings(&mut self, ctx: &egui::Context) {
+        if let Some(problem) = self.output_dir_problem() {
+            return self.set_status(problem, None, true);
+        }
+        let (tx, rx) = mpsc::channel();
+        self.folder_error = Some(rx);
+        let (dir, ctx) = (self.config.output_dir.clone(), ctx.clone());
+        thread::spawn(move || match std::fs::create_dir_all(&dir) {
+            Ok(()) => crate::platform::sys::open_folder(&dir),
+            Err(e) => {
+                let _ = tx.send(tr!("No se puede usar la ruta de grabación: {}", "Cannot use the recording path: {}", e));
+                ctx.request_repaint();
+            }
+        });
     }
 
     /// Why files cannot go to the recordings folder, if they cannot.
@@ -1168,6 +1321,8 @@ impl App {
             RecState::Saving(_) => return false,
             RecState::Idle => {}
         }
+        #[cfg(not(target_os = "linux"))]
+        self.find_display();
         let Some(source) = self.selected else {
             self.set_status(tr!("Añade una fuente con el botón + del panel Fuentes.", "Add a source with the + button in the Sources dock."), None, true);
             return false;
@@ -1386,6 +1541,11 @@ impl App {
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        // Wayland lets no app bring its own window back: the desktop points it out instead.
+        #[cfg(target_os = "linux")]
+        if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
+        }
     }
 
     /// Sends the window to the tray the way minimizing does: minimized, with no taskbar button.
@@ -1513,19 +1673,32 @@ impl App {
 
     /// Saves the newest frame of the current source as a PNG in the recordings folder.
     /// first one picks the saved source and starts what needed the lists; a failed one (the
-    /// Screen Recording permission) is said in the status bar.
+    /// Screen Recording permission) is said in the status bar, and asked for again a few times while
+    /// that source is still to be picked.
     #[cfg(target_os = "macos")]
     fn read_listing(&mut self, ctx: &egui::Context) {
         let (generation, error) = capture::listing();
         if generation == self.listing {
+            if self.list_again.0.take_if(|at| Instant::now() >= *at).is_some() {
+                capture::list_sources();
+            }
             return;
         }
         let first = self.listing == 0;
+        let again = self.pick_pending && !first;
         self.listing = generation;
         let saved = self.on_saved_source();
         self.sources = capture::listed_sources();
         self.audio_apps = capture::listed_audio_apps();
-        if std::mem::take(&mut self.pick_pending) {
+        if self.pick_pending && error.is_some() {
+            const AFTER: Duration = Duration::from_secs(5);
+            if self.list_again.1 > 0 {
+                self.list_again = (Some(Instant::now() + AFTER), self.list_again.1 - 1);
+                ctx.request_repaint_after(AFTER);
+            }
+        } else if std::mem::take(&mut self.pick_pending) {
+            let said = self.source_lost_said.take();
+            self.status.take_if(|s| Some(&s.text) == said.as_ref());
             self.pick_saved_source();
             self.restart_preview(ctx);
         } else if let Some(display) = self.selected_source().filter(|s| saved && matches!(s.id, SourceId::Monitor(_))) {
@@ -1538,8 +1711,9 @@ impl App {
             self.restart_app_audio();
         }
         if let Some(e) = error
-            && (first || self.status.as_ref().is_none_or(|s| s.text != e))
+            && (first || !again && self.status.as_ref().is_none_or(|s| s.text != e))
         {
+            self.source_lost_said = Some(e.clone());
             self.set_status(e, None, true);
         }
     }
@@ -1567,7 +1741,8 @@ impl App {
         if self.push_to_talk && !talks.is_empty() && talks.iter().all(|talk| unassigned.contains(talk)) {
             // The desktop gave them no key: nothing could ever let Mic/Aux through.
             self.set_push_to_talk(false);
-            self.set_status(tr!("Pulsar para hablar no tiene tecla en el escritorio: Mic/Aux se oye siempre", "Push-to-Talk has no key on the desktop: Mic/Aux is always heard"), None, true);
+            self.talk_keyless = true;
+            self.set_status(talk_without_a_key(), None, true);
         }
         let commands: Vec<TrayCommand> = self.tray_commands.lock().unwrap().drain(..).collect();
         for command in commands {
@@ -1649,6 +1824,7 @@ impl App {
             self.rec = RecState::Idle;
             // Before the status: if the source is gone, its error must not hide where the file went.
             self.restart_preview(ctx);
+            self.preview_after_saving = true;
             // Said again: why the recording is shorter than expected must not go with "saving…".
             let stopped = self.capture_error.take();
             match result {
@@ -1705,13 +1881,40 @@ impl App {
             return self.stop_session(ctx, StopReason::Ended);
         }
         if self.preview.as_ref().is_some_and(Session::is_finished) {
-            let (_, error) = self.preview.take().expect("checked").stop();
+            let preview = self.preview.take().expect("checked");
+            #[cfg(target_os = "macos")]
+            let by_user = preview.stopped_by_user();
+            #[cfg(not(target_os = "macos"))]
+            let by_user = false;
+            let started = preview.shared.frames.load(Ordering::Relaxed) > 0;
+            if started {
+                self.preview_after_saving = false;
+            }
+            let (_, error) = preview.stop();
+            #[cfg(target_os = "macos")]
+            if started || by_user {
+                self.display_back = None;
+            }
             match error {
-                Some(_) if retry_display(self.selected, self.display_retried) => {
+                Some(_) if !by_user && retry_display(self.selected, self.display_retried) => {
                     self.display_retried = Some(Instant::now());
                     self.restart_preview(ctx);
                 }
-                Some(e) => self.source_lost(tr!("No se pudo capturar la fuente: {}", "Could not capture the source: {}", e)),
+                Some(e) => {
+                    // On macOS a capture that cannot start says so a moment later: where the
+                    // recording just made went stays in sight.
+                    let after_saving = std::mem::take(&mut self.preview_after_saving);
+                    let shown = self.status.take_if(|s| after_saving && !started && !s.error);
+                    self.source_lost(tr!("No se pudo capturar la fuente: {}", "Could not capture the source: {}", e));
+                    // Back, but not to be captured yet: looked for again.
+                    #[cfg(target_os = "macos")]
+                    if let (Some(back), Some(said)) = (self.display_back.take(), self.source_lost_said.clone()) {
+                        self.display_gone = Some(DisplayGone { next: Instant::now() + Duration::from_secs(5), said, ..back });
+                    }
+                    if shown.is_some() {
+                        self.status = shown;
+                    }
+                }
                 #[cfg(not(target_os = "linux"))]
                 None if matches!(self.selected, Some(SourceId::Window(w)) if capture::window_open(w)) => self.source_lost(
                     if cfg!(target_os = "macos") {
@@ -1730,6 +1933,8 @@ impl App {
         if self.window_gone.as_ref().is_some_and(|w| Instant::now() >= w.next) && self.preview.is_none() {
             self.restart_preview(ctx);
         }
+        #[cfg(not(target_os = "linux"))]
+        self.follow_display(ctx);
         self.camera_ended();
         self.audio_ended();
         let enc_is_hw = if !self.encoder_checked {
@@ -1755,6 +1960,9 @@ impl App {
             self.cpu.update();
             let recording = matches!(self.rec, RecState::Active { recording: Some(_), .. });
             self.disk.update(recording.then_some(self.config.output_dir.as_path()));
+        }
+        if let Some(problem) = self.folder_error.as_ref().and_then(|error| error.try_recv().ok()) {
+            self.set_status(problem, None, true);
         }
     }
 
@@ -1881,8 +2089,9 @@ impl App {
             // Source names are translated ("Pantalla 1" / "Display 1").
             let saved = self.on_saved_source();
             self.refresh_source_list();
-            if saved {
-                self.config.source_label = self.selected_source().map(|s| s.label.clone());
+            // A window may not be listed now (on another virtual desktop); its name is no word of ours.
+            if saved && let Some(source) = self.selected_source() {
+                self.config.source_label = Some(source.label.clone());
             }
         }
         // OK also tries again a device that failed, when no session reads it.
@@ -1970,6 +2179,7 @@ impl App {
     /// after the hotkeys changed is never told.
     fn set_push_to_talk(&mut self, on: bool) {
         self.push_to_talk = on;
+        self.talk_keyless = false;
         self.talking = [false; 2];
         self.apply_mic_gain();
     }
@@ -2004,14 +2214,16 @@ impl App {
                     ui.close();
                 }
                 if ui.button(tr!("Mostrar grabaciones", "Show Recordings")).clicked() {
-                    crate::platform::sys::open_folder(&self.config.output_dir);
+                    self.show_recordings(ui.ctx());
                     ui.close();
                 }
                 if ui.button(tr!("Ajustes", "Settings")).clicked() {
                     self.open_settings();
                     ui.close();
                 }
-                if ui.button(tr!("Exportar ajustes…", "Export Settings…")).clicked() {
+                // Its dialog holds the window up: no hotkey would stop a recording meanwhile.
+                let idle = matches!(self.rec, RecState::Idle);
+                if ui.add_enabled(idle, Button::new(tr!("Exportar ajustes…", "Export Settings…"))).clicked() {
                     ui.close();
                     self.export_settings(frame);
                 }
@@ -2228,8 +2440,9 @@ impl App {
             return;
         }
         let pointer = response.interact_pointer_pos();
+        // From where the button went down: a drag is told only once the pointer has moved a little.
         if response.drag_started()
-            && let Some(p) = pointer
+            && let Some(p) = ui.input(|i| i.pointer.press_origin()).or(pointer)
         {
             self.region_drag = Some((p, p));
         }
@@ -2944,16 +3157,19 @@ fn settings_page(ui: &mut egui::Ui, dialog: &mut SettingsDialog, system: &[Devic
                 };
                 combo(ui, "language", &mut c.language, &options, name, 260.0);
                 ui.end_row();
-                label_tip(
-                    ui,
-                    tr!("Bandeja del sistema", "System Tray"),
-                    tr!(
-                        "Al minimizar (si está activo) o pulsar la X de la ventana, Obs Lite se oculta en la bandeja del sistema sin cerrar la grabación ni el Replay Buffer. Usa Exit en la bandeja para salir.",
-                        "When minimizing (if enabled) or clicking X, Obs Lite hides to the System Tray instead of quitting so Replay Buffer and hotkeys keep running. Use Exit in tray to quit."
-                    ),
-                );
-                ui.checkbox(&mut c.minimize_to_tray, tr!("Minimizar a la bandeja del sistema", "Minimize to the system tray"));
-                ui.end_row();
+                // The taskbar button can be taken away only there.
+                if cfg!(windows) {
+                    label_tip(
+                        ui,
+                        tr!("Bandeja del sistema", "System Tray"),
+                        tr!(
+                            "Al minimizar (si está activo) o pulsar la X de la ventana, Obs Lite se oculta en la bandeja del sistema sin cerrar la grabación ni el Replay Buffer. Usa Exit en la bandeja para salir.",
+                            "When minimizing (if enabled) or clicking X, Obs Lite hides to the System Tray instead of quitting so Replay Buffer and hotkeys keep running. Use Exit in tray to quit."
+                        ),
+                    );
+                    ui.checkbox(&mut c.minimize_to_tray, tr!("Minimizar a la bandeja del sistema", "Minimize to the system tray"));
+                    ui.end_row();
+                }
                 label_tip(
                     ui,
                     tr!("Notificaciones", "Notifications"),
@@ -3558,7 +3774,7 @@ impl eframe::App for App {
             {
                 session.shared.window.store(self.native_window.unwrap_or(0), Ordering::Relaxed);
                 if !no_preview && !covered && (self.texture.is_some() || self.active_session().is_some()) {
-                    session.refresh_preview_if_needed();
+                    session.refresh_preview_if_needed(preview_interval(self.config.preview_fps));
                 }
             }
         }
@@ -3775,11 +3991,22 @@ impl DiskMeter {
     /// `dir`: the recordings' folder while recording, None otherwise.
     fn update(&mut self, dir: Option<&Path>) {
         let Some(dir) = dir else { return *self = Self::default() };
+        if let Some(answer) = &self.asked {
+            match answer.try_recv() {
+                Ok(free) => self.free = free,
+                Err(mpsc::TryRecvError::Empty) => return,
+                Err(mpsc::TryRecvError::Disconnected) => {}
+            }
+            self.asked = None;
+        }
         if self.checked.is_some_and(|at| at.elapsed() < Duration::from_secs(5)) {
             return;
         }
-        self.free = crate::platform::sys::free_space(dir);
         self.checked = Some(Instant::now());
+        let (tx, rx) = mpsc::channel();
+        self.asked = Some(rx);
+        let dir = dir.to_owned();
+        thread::spawn(move || tx.send(crate::platform::sys::free_space(&dir)));
     }
 }
 
@@ -3917,6 +4144,11 @@ fn unused_name(dir: &Path, stem: &str, ext: &str, named: &mut HashSet<PathBuf>) 
 /// A typed recording path that is empty or relative would put recordings wherever Obs Lite was
 /// started from: the previous folder is kept instead.
 fn typed_output_dir(typed: PathBuf, previous: &Path) -> PathBuf {
+    // Windows makes "D:\Videos " as "D:\Videos", and then finds nothing to save in under that name.
+    let typed = match typed.to_str() {
+        Some(text) if cfg!(windows) => PathBuf::from(text.trim()),
+        _ => typed,
+    };
     if typed.is_absolute() { typed } else { previous.to_owned() }
 }
 
@@ -3996,7 +4228,7 @@ fn channel_gain(volume: f32, muted: bool) -> f32 {
 /// one was meant is not known. Store apps (ApplicationFrameHost.exe) and folders (explorer.exe)
 /// share their executable with unrelated windows, so they need the same name.
 fn saved_source<'a>(sources: &'a [Source], label: &str) -> Option<&'a Source> {
-    let display = |s: &&Source| matches!(s.id, SourceId::Monitor(_)) && display_name(&s.label) == display_name(label);
+    let display = |s: &&Source| matches!(s.id, SourceId::Monitor(_)) && same_display(&s.label, label);
     sources.iter().find(|s| s.label == label).or_else(|| sources.iter().find(display)).or_else(|| {
         let app = window_app(label).filter(|app| !["ApplicationFrameHost.exe", "explorer.exe"].iter().any(|h| app.eq_ignore_ascii_case(h)))?;
         let mut same = sources
@@ -4007,11 +4239,22 @@ fn saved_source<'a>(sources: &'a [Source], label: &str) -> Option<&'a Source> {
     })
 }
 
-/// A display's name ("Display 1 (1920×1080) DELL") without its size, which another resolution or a
-/// rotation changes.
+/// Whether two names are of the same display.
+fn same_display(a: &str, b: &str) -> bool {
+    let (Some(a), Some(b)) = (display_name(a), display_name(b)) else { return false };
+    // On Linux the monitor's name is its connector's (HDMI-1), which no other has; the number
+    // changes with the main monitor.
+    a == b || (cfg!(target_os = "linux") && !a.1.is_empty() && a.1 == b.1)
+}
+
+/// A display's number and its monitor's name, from "Display 1 (1920×1080) DELL": without the word,
+/// which is another in each language, and the size, which another resolution or a rotation changes.
 fn display_name(label: &str) -> Option<(&str, &str)> {
-    let (number, rest) = label.split_once(" (")?;
-    Some((number, rest.split_once(')')?.1))
+    // Chinese has brackets of its own, without the space. A monitor's own name may have some too.
+    let (number, rest) = label.split_once(['(', '（'])?;
+    let number = number.trim_end();
+    let digits = &number[number.trim_end_matches(|c: char| c.is_ascii_digit()).len()..];
+    (!digits.is_empty()).then_some((digits, rest.split_once([')', '）'])?.1.trim_start()))
 }
 
 /// The executable at the end of a window's name ("title — app.exe"); the title may contain " — ".
@@ -4477,7 +4720,14 @@ fn apply_language(
     let font = if language.needs_cjk_font() { cjk_font(language) } else { None };
     let found = font.is_some() || !language.needs_cjk_font();
     if let Some((bytes, index)) = font {
-        fonts.font_data.insert("cjk".into(), Arc::new(egui::FontData::from_blob(bytes, index)));
+        // fontconfig numbers the styles of a variable font in the upper half (Fedora's Noto is
+        // one): taken as the face in the file, there was none, and Obs Lite closed at every start.
+        let mut data = egui::FontData::from_blob(bytes, index & 0xFFFF);
+        if index >> 16 != 0 {
+            // Such a font starts at its thinnest.
+            data.tweak.coords = egui::epaint::text::VariationCoords::new([(b"wght", 400.0)]);
+        }
+        fonts.font_data.insert("cjk".into(), Arc::new(data));
         for family in fonts.families.values_mut() {
             family.push("cjk".into());
         }
@@ -4583,6 +4833,9 @@ fn hotkey_field(ui: &mut egui::Ui, row: usize, slot: &mut Option<String>, captur
                 }
                 wait.frame(&i.events, alone, i.key_down(egui::Key::SuperLeft) || i.key_down(egui::Key::SuperRight))
             });
+            // Taken from egui: Ctrl+Q, its own shortcut, closed Obs Lite and lost what was changed in
+            // Settings, and Ctrl+0, + and - changed the size of the window's contents.
+            ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { pressed: true, .. })));
             if pressed.is_some() {
                 ui.data_mut(|d| d.remove::<KeyWait>(waited_on));
             } else {
@@ -4681,6 +4934,10 @@ impl KeyWait {
                 }
                 self.down.push(place);
                 self.pressed.push(*key);
+                #[cfg(target_os = "macos")]
+                if crate::platform::hotkeys::named_after_another(*modifiers, *key, *physical_key) {
+                    return None;
+                }
                 hotkeys::format(*modifiers, *key).map(Some)
             }
             egui::Event::Key { key, physical_key, pressed: false, .. } => {
@@ -4797,16 +5054,26 @@ fn new_window(sources: &[Source], known: &[SourceId], label: Option<&str>, owner
         .map(|s| s.id)
 }
 
+/// What the status bar says while push-to-talk is off for want of a key (see `App::talk_keyless`).
+fn talk_without_a_key() -> &'static str {
+    tr!("Pulsar para hablar no tiene tecla en el escritorio: Mic/Aux se oye siempre", "Push-to-Talk has no key on the desktop: Mic/Aux is always heard")
+}
+
 fn source_gone() -> &'static str {
     tr!("La fuente ya no está disponible. Añade otra con el botón +.", "The source is no longer available. Add another one with the + button.")
 }
 
-/// Whether a preview that ended with an error is started again: a display is still there after
-/// the screen was rotated or the graphics driver restarted, which break off its capture. Only
-/// if that was not just tried: a display that cannot be captured is told. Not on macOS, whose own
-/// menu can stop the capture: that must hold.
+/// Whether a preview that ended with an error is started again: a display, or a window still open,
+/// is there after the screen was rotated or the graphics driver restarted, which break off its
+/// capture. Only if that was not just tried: one that cannot be captured is told.
 fn retry_display(selected: Option<SourceId>, last: Option<Instant>) -> bool {
-    !cfg!(target_os = "macos") && matches!(selected, Some(SourceId::Monitor(_))) && last.is_none_or(|at| at.elapsed() >= Duration::from_secs(5))
+    let there = match selected {
+        Some(SourceId::Monitor(_)) => true,
+        #[cfg(not(target_os = "linux"))]
+        Some(SourceId::Window(w)) => capture::window_open(w),
+        _ => false,
+    };
+    there && last.is_none_or(|at| at.elapsed() >= Duration::from_secs(5))
 }
 
 /// An audio input that stopped with an error (its device was unplugged, say).
@@ -4928,12 +5195,22 @@ mod tests {
             texture: None,
             texture_seq: None,
             window_gone: None,
+            #[cfg(target_os = "macos")]
+            display_back: None,
+            preview_after_saving: false,
+            source_lost_said: None,
+            #[cfg(not(target_os = "linux"))]
+            display_gone: None,
+            #[cfg(not(target_os = "linux"))]
+            display_id: None,
             #[cfg(not(target_os = "linux"))]
             window_owner: None,
             #[cfg(target_os = "macos")]
             listing: 0,
             #[cfg(target_os = "macos")]
             pick_pending: false,
+            #[cfg(target_os = "macos")]
+            list_again: (None, 3),
             display_retried: None,
             picking_region: false,
             preview_was_off: false,
@@ -4949,6 +5226,7 @@ mod tests {
             hotkeys_bound: false,
             bound_actions: Arc::default(),
             push_to_talk: false,
+            talk_keyless: false,
             talking: [false; 2],
             talk_bindings: Vec::new(),
             native_window: None,
@@ -4967,6 +5245,7 @@ mod tests {
             to_repair: VecDeque::new(),
             repairing: None,
             jobs: Vec::new(),
+            folder_error: None,
             named: HashSet::new(),
             encoder_checked: false,
         }
@@ -4994,6 +5273,33 @@ mod tests {
         assert_eq!(picked_region(previous, click, canvas, (1920, 960)), previous);
         let drag = Rect::from_min_max(pos2(150.0, 75.0), pos2(250.0, 125.0));
         assert_eq!(picked_region(previous, drag, canvas, (1920, 960)), Some(Region { x: 480, y: 240, width: 960, height: 480 }));
+    }
+
+    #[test]
+    fn a_region_starts_where_the_mouse_was_pressed() {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        app.picking_region = true;
+        let canvas = Rect::from_min_size(pos2(0.0, 0.0), vec2(960.0, 540.0));
+        let mut frame = |events| {
+            let input = egui::RawInput { screen_rect: Some(canvas), events, ..Default::default() };
+            let mut output = ctx.run_ui(input, |ui| {
+                let response = ui.allocate_rect(canvas, Sense::click_and_drag());
+                let painter = ui.painter().clone();
+                app.pick_region(ui, &response, &painter, canvas, (1920, 1080));
+            });
+            output.textures_delta.clear();
+        };
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        let start = pos2(100.0, 100.0);
+        frame(vec![]);
+        frame(vec![egui::Event::PointerMoved(start), button(start, true)]);
+        for n in 1..=100 {
+            frame(vec![egui::Event::PointerMoved(start + vec2(3.0, 2.0) * n as f32)]);
+        }
+        frame(vec![button(start + vec2(300.0, 200.0), false)]);
+        // It began 6 points further, where egui tells a drag from a click.
+        assert_eq!(app.config.region, Some(Region { x: 200, y: 200, width: 600, height: 400 }));
     }
 
     #[test]
@@ -5176,6 +5482,13 @@ mod tests {
         let drag = CameraDrag { from: (100, 100, 576, 432), resize: true, moved: egui::Vec2::ZERO };
         let resized = camera::overlay_rect(area, (640, 480), drag.place(area, egui::vec2(192.0, 144.0)));
         assert_eq!(resized, (100, 100, 768, 576));
+        // Past the size that fits, it stays that size at the same place: it slid right, then jumped left.
+        let fits = camera::overlay_rect(area, (640, 480), drag.place(area, egui::vec2(900.0, 675.0)));
+        for more in [1000.0, 1500.0, 4000.0] {
+            let resized = camera::overlay_rect(area, (640, 480), drag.place(area, egui::vec2(more, more * 0.75)));
+            assert_eq!(resized, fits, "dragged {more} pixels");
+        }
+        assert!(fits.0.abs_diff(100) <= 2 && fits.3 >= 1030, "{fits:?}");
     }
 
     #[test]
@@ -5241,6 +5554,15 @@ mod tests {
         assert_eq!(mic_gain(&app), 0.25, "push-to-talk off while its hotkey is not registered");
         app.set_push_to_talk(true);
         assert_eq!(mic_gain(&app), 0.0, "on again, not held");
+        // Off because the desktop said it has no key, which its first press proves wrong.
+        app.set_push_to_talk(false);
+        app.talk_keyless = true;
+        app.set_status(talk_without_a_key(), None, true);
+        app.handle_hotkey(&ctx, Action::Talk(0, true));
+        assert_eq!(mic_gain(&app), 0.25, "held");
+        assert!(app.status.is_none(), "still said to have no key");
+        app.handle(&ctx, Action::Talk(0, false));
+        assert_eq!(mic_gain(&app), 0.0, "let go");
     }
 
     #[test]
@@ -5541,6 +5863,9 @@ mod tests {
         // must not end up recording another source the user never chose.
         app.refresh_source_list();
         assert!(app.selected.is_none(), "{:?} chosen without the user", app.selected);
+        // Choosing one does away with what was said of the last (this one says something of its own).
+        app.select_source(&egui::Context::default(), SourceId::Window(1));
+        assert_ne!(app.status.map(|s| s.text).as_deref(), Some("gone"));
     }
 
     #[test]
@@ -5681,14 +6006,83 @@ mod tests {
     }
 
     #[cfg(not(target_os = "linux"))]
-    #[cfg(not(target_os = "macos"))]
     #[test]
     fn a_display_whose_capture_broke_off_is_tried_again_once() {
         let display = Some(SourceId::Monitor(1));
         assert!(retry_display(display, None));
         assert!(!retry_display(display, Some(Instant::now())), "over and over");
         assert!(retry_display(display, Instant::now().checked_sub(Duration::from_secs(6))), "the screen turned back later");
-        assert!(!retry_display(Some(SourceId::Window(1)), None) && !retry_display(None, None));
+        assert!(!retry_display(Some(SourceId::Window(1)), None) && !retry_display(None, None), "a closed window");
+        #[cfg(windows)]
+        {
+            let open = unsafe { windows::Win32::UI::WindowsAndMessaging::GetDesktopWindow() };
+            assert!(retry_display(Some(SourceId::Window(open.0 as isize)), None), "the driver restarted");
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn a_display_back_with_another_handle_is_the_source_again() {
+        use crate::platform::capture::{display_id, list_displays};
+        // On macOS a real one can be number 1.
+        const NO_DISPLAY: isize = 0x7fff_fff0;
+        let _language = LANGUAGE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut app = test_app();
+        let Some(screen) = list_displays().into_iter().next() else { return eprintln!("skipped, no screen") };
+        let SourceId::Monitor(handle) = screen.id else { unreachable!() };
+        let Some(id) = display_id(handle) else { return eprintln!("skipped, a screen with no monitor") };
+        let region = Some(Region { x: 10, y: 10, width: 100, height: 100 });
+        // By a handle from before it was disconnected; another one of the same name is connected.
+        let old = Source { id: SourceId::Monitor(NO_DISPLAY), label: screen.label.clone() };
+        app.sources = vec![old.clone()];
+        (app.selected, app.config.region, app.config.source_label) = (Some(old.id), region, Some(old.label.clone()));
+        app.display_id = Some("another of the same name".into());
+        app.source_lost("gone".into());
+        assert!(!app.find_display() && app.selected.is_none(), "another display was taken for it");
+        assert!(app.display_gone.is_some(), "it is no longer looked for");
+        app.display_gone.as_mut().unwrap().id = id.clone();
+        assert!(app.find_display());
+        assert_eq!((app.selected, app.config.region), (Some(screen.id), region));
+        assert!(app.display_gone.is_none() && app.status.is_none(), "still said to be gone");
+        // One that is there but cannot be captured is not looked for.
+        app.source_lost("refused".into());
+        assert!(app.display_gone.is_none());
+        // One that stood in for the saved source, or was never chosen, comes back as that.
+        for saved in [Some("Game — game.exe".to_owned()), None] {
+            app.sources = vec![old.clone()];
+            (app.selected, app.display_id, app.config.source_label) = (Some(old.id), Some(id.clone()), saved.clone());
+            app.source_lost("gone".into());
+            assert!(app.find_display());
+            assert_eq!((app.selected, &app.config.source_label), (Some(screen.id), &saved));
+        }
+        // The saved display is there when the one that stood in for it goes.
+        app.sources = vec![Source { id: SourceId::Monitor(NO_DISPLAY), label: "stand-in".into() }];
+        (app.selected, app.display_id) = (Some(SourceId::Monitor(NO_DISPLAY)), Some("another".into()));
+        (app.config.source_label, app.config.region, app.config.absent_region) = (Some(screen.label.clone()), None, region);
+        app.source_lost("gone".into());
+        assert!(app.find_display());
+        assert_eq!((app.selected, app.config.region, app.config.absent_region), (Some(screen.id), region, None));
+    }
+
+    #[test]
+    fn a_saved_display_is_found_by_its_name_in_every_language() {
+        let source = |id, label: &str| Source { id: SourceId::Monitor(id), label: label.into() };
+        for labels in [["Display 1 (1920×1080) DELL", "Display 2 (2560×1440) LG", "Display 2 (1440×2560) LG"], ["显示器 1（1920×1080）DELL", "显示器 2（2560×1440）LG (HDMI)", "显示器 2（1440×2560）LG (HDMI)"]] {
+            let sources = [source(1, labels[0]), source(2, labels[1])];
+            let found = |label: &str| saved_source(&sources, label).map(|s| s.id);
+            assert_eq!(found(labels[2]), Some(SourceId::Monitor(2)), "turned: {}", labels[2]);
+            assert_eq!(found("Game — game.exe"), None, "a display was taken for a window in {}", labels[0]);
+            assert_eq!(found("Game 2 (LG) — game.exe"), None, "a display was taken for a window in {}", labels[0]);
+        }
+        // Saved in one language and listed in another, at another size: Settings could not save its
+        // new name when the language changed, as another display stood in for it.
+        let sources = [source(1, "Display 1 (1920×1080) DELL"), source(2, "Display 2 (2560×1440) LG")];
+        let found = |label: &str| saved_source(&sources, label).map(|s| s.id);
+        assert_eq!(found("Pantalla 2 (1920×1080) LG"), Some(SourceId::Monitor(2)));
+        assert_eq!(found("显示器 2（1920×1080）LG"), Some(SourceId::Monitor(2)));
+        assert_eq!(found("Pantalla 3 (1920×1080) OTHER"), None);
+        // Another main monitor changes the numbers; on Linux the name says which one it is.
+        assert_eq!(found("Display 1 (2560×1440) LG"), cfg!(target_os = "linux").then_some(SourceId::Monitor(2)));
     }
 
     #[cfg(not(target_os = "linux"))]
@@ -6053,14 +6447,17 @@ mod tests {
         let _language = LANGUAGE.lock().unwrap_or_else(|e| e.into_inner());
         for language in [Language::Japanese, Language::ChineseSimplified, Language::ChineseTraditional] {
             // Not every machine has one; then the test above covers what happens.
-            let Some(font) = crate::platform::sys::cjk_font(language) else { continue };
-            let ctx = egui::Context::default();
-            assert_eq!(apply_language(&ctx, Some(language), None, |_| Some(font)), None);
-            // Fonts change at the next pass.
-            ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
-            let font_id = FontId::proportional(14.0);
-            assert!(ctx.fonts_mut(|f| f.has_glyphs(&font_id, language.name())), "{language:?}");
-            assert!(ctx.fonts_mut(|f| f.has_glyphs(&font_id, tr!("Ajustes", "Settings"))), "{language:?}");
+            let Some((font, face)) = crate::platform::sys::cjk_font(language) else { continue };
+            // Also with the number of a style, as fontconfig gives with a variable font.
+            for index in [face, face | 4 << 16] {
+                let ctx = egui::Context::default();
+                assert_eq!(apply_language(&ctx, Some(language), None, |_| Some((font.clone(), index))), None);
+                // Fonts change at the next pass.
+                ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
+                let font_id = FontId::proportional(14.0);
+                assert!(ctx.fonts_mut(|f| f.has_glyphs(&font_id, language.name())), "{language:?}");
+                assert!(ctx.fonts_mut(|f| f.has_glyphs(&font_id, tr!("Ajustes", "Settings"))), "{language:?}");
+            }
         }
         i18n::set(Language::Spanish);
     }
@@ -6269,6 +6666,33 @@ mod tests {
         let event = |key, pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
         assert_eq!(wait.frame(&[event(egui::Key::SuperLeft, true), event(egui::Key::F9, true), event(egui::Key::F9, false), event(egui::Key::SuperLeft, false)], false, false), None);
         assert_eq!(wait.frame(&[event(egui::Key::F9, true)], false, false), Some(Some("F9".into())));
+    }
+
+    #[test]
+    fn choosing_a_hotkey_does_not_do_what_the_window_does_with_it() {
+        use egui::Key::{Equals, Minus, Num0, Q};
+        let _language = LANGUAGE.lock().unwrap_or_else(|e| e.into_inner());
+        for (key, alt, shift) in [(Q, false, false), (Q, true, false), (Q, false, true), (Minus, false, false), (Equals, false, false), (Num0, true, false)] {
+            let ctx = egui::Context::default();
+            ctx.set_zoom_factor(1.2);
+            let mut app = test_app();
+            app.settings = Some(SettingsDialog { draft: Config::default(), page: SettingsPage::Hotkeys, capturing: Some(0) });
+            settings_pass(&ctx, &mut app, Vec::new());
+            // Cmd, on macOS, is the one these go with.
+            let mac = cfg!(target_os = "macos");
+            let modifiers = egui::Modifiers { ctrl: !mac, command: true, alt, shift, mac_cmd: mac };
+            let events = vec![egui::Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers }];
+            let frame = eframe::Frame::_new_kittest();
+            let mut output = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| app.settings_dialog(ui.ctx(), &frame));
+            output.textures_delta.clear();
+            let closes = output.viewport_output.values().any(|v| v.commands.contains(&egui::ViewportCommand::Close));
+            settings_pass(&ctx, &mut app, Vec::new());
+            assert!(!closes && ctx.zoom_factor() == 1.2, "{key:?}, Alt {alt}, Shift {shift}: closes {closes}, zoom {}", ctx.zoom_factor());
+            let dialog = app.settings.as_ref().unwrap();
+            // Linux takes no hotkey with a sign: the field goes on waiting.
+            let taken = hotkeys::format(modifiers, key).is_some();
+            assert_eq!((dialog.capturing.is_none(), dialog.draft.hotkeys.record != Config::default().hotkeys.record), (taken, taken), "{key:?}");
+        }
     }
 
     #[test]
@@ -6545,6 +6969,49 @@ mod tests {
         assert_eq!(typed_output_dir(PathBuf::from("Videos"), &previous), previous);
         let typed = std::env::temp_dir().join("recordings");
         assert_eq!(typed_output_dir(typed.clone(), &previous), typed);
+        let spaced = PathBuf::from(format!("{} ", typed.display()));
+        assert_eq!(typed_output_dir(spaced.clone(), &previous), if cfg!(windows) { typed } else { spaced });
+    }
+
+    #[test]
+    fn the_free_space_is_asked_for_without_waiting() {
+        let mut disk = DiskMeter::default();
+        let dir = std::env::temp_dir();
+        let started = Instant::now();
+        disk.update(Some(&dir));
+        while disk.free.is_none() && started.elapsed() < Duration::from_secs(10) {
+            assert!(disk.asked.is_some(), "one question at a time");
+            thread::sleep(Duration::from_millis(5));
+            disk.update(Some(&dir));
+        }
+        assert!(disk.free.is_some());
+        // Not asked again for five seconds, and forgotten once nothing is recorded.
+        disk.update(Some(&dir));
+        assert!(disk.asked.is_none());
+        disk.update(None);
+        assert!(disk.free.is_none() && disk.checked.is_none());
+        // A drive that does not answer: the window goes on, with the last figure.
+        let (_never, answer) = mpsc::channel();
+        let mut disk = DiskMeter { checked: None, free: Some(7), asked: Some(answer) };
+        disk.update(Some(&dir));
+        assert_eq!((disk.free, disk.checked), (Some(7), None));
+    }
+
+    #[test]
+    fn a_recordings_folder_that_cannot_be_opened_is_said() {
+        let file = std::env::temp_dir().join(format!("obs-lite-not-a-folder-{}", std::process::id()));
+        std::fs::write(&file, "").unwrap();
+        let (mut app, ctx) = (test_app(), egui::Context::default());
+        app.config.output_dir = file.join("Videos");
+        app.show_recordings(&ctx);
+        assert!(app.status.is_none(), "the window does not wait for the answer");
+        let started = Instant::now();
+        while app.status.is_none() && started.elapsed() < Duration::from_secs(10) {
+            thread::sleep(Duration::from_millis(5));
+            app.poll(&ctx);
+        }
+        std::fs::remove_file(&file).unwrap();
+        assert!(app.status.is_some_and(|s| s.error));
     }
 
     #[test]

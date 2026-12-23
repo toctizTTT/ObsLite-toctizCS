@@ -4,7 +4,7 @@
 
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use block2::RcBlock;
 use objc2::rc::Retained;
@@ -20,6 +20,8 @@ use crate::i18n::tr;
 
 /// How long ScreenCaptureKit is waited for when asked something.
 const ANSWER_WAIT: Duration = Duration::from_secs(10);
+/// The same when it is asked to stop.
+const STOP_WAIT: Duration = Duration::from_secs(2);
 
 /// An Objective-C object handed between threads; only the kinds that are safe to (`ThreadSafe`).
 pub struct Shared<T: ThreadSafe>(pub Retained<T>);
@@ -54,8 +56,10 @@ fn error_text(error: &NSError) -> String {
 }
 
 /// What can be captured now: displays, windows (only those `on_screen`, or all) and their
-/// applications. The first time, macOS asks the user for the Screen Recording permission.
-pub fn content(on_screen: bool) -> Result<Shared<SCShareableContent>, String> {
+/// applications. The first time, macOS asks the user for the Screen Recording permission. The wait
+/// ends early once `stopped` says the answer is no longer wanted: the window waits for the threads
+/// it stops.
+pub fn content(on_screen: bool, stopped: impl Fn() -> bool) -> Result<Shared<SCShareableContent>, String> {
     let (tx, rx) = mpsc::channel();
     let tx = Mutex::new(Some(tx));
     let block = RcBlock::new(move |content: *mut SCShareableContent, error: *mut NSError| {
@@ -69,11 +73,16 @@ pub fn content(on_screen: bool) -> Result<Shared<SCShareableContent>, String> {
         }
     });
     unsafe { SCShareableContent::getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler(true, on_screen, &block) };
-    rx.recv_timeout(ANSWER_WAIT).unwrap_or_else(|_| Err(tr!("ScreenCaptureKit no respondió", "ScreenCaptureKit did not answer").to_owned()))
+    answer(&rx, stopped)
 }
 
-/// Runs a ScreenCaptureKit call that answers with an optional error.
-fn call(start: impl FnOnce(&block2::DynBlock<dyn Fn(*mut NSError)>)) -> Result<(), String> {
+/// Runs a ScreenCaptureKit call that answers with an optional error. Waited for as `content` is.
+fn call(stopped: impl Fn() -> bool, start: impl FnOnce(&block2::DynBlock<dyn Fn(*mut NSError)>)) -> Result<(), String> {
+    answer(&ask(start), stopped)
+}
+
+/// Where a ScreenCaptureKit call that answers with an optional error will answer.
+fn ask(start: impl FnOnce(&block2::DynBlock<dyn Fn(*mut NSError)>)) -> mpsc::Receiver<Result<(), String>> {
     let (tx, rx) = mpsc::channel();
     let tx = Mutex::new(Some(tx));
     let block = RcBlock::new(move |error: *mut NSError| {
@@ -83,7 +92,20 @@ fn call(start: impl FnOnce(&block2::DynBlock<dyn Fn(*mut NSError)>)) -> Result<(
         }
     });
     start(&block);
-    rx.recv_timeout(ANSWER_WAIT).unwrap_or_else(|_| Err(tr!("ScreenCaptureKit no respondió", "ScreenCaptureKit did not answer").to_owned()))
+    rx
+}
+
+/// What macOS answers on `rx`, or an error if it takes too long or `stopped` says it is no longer
+/// wanted.
+fn answer<T>(rx: &mpsc::Receiver<Result<T, String>>, stopped: impl Fn() -> bool) -> Result<T, String> {
+    let asked = Instant::now();
+    loop {
+        match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(answer) => return answer,
+            Err(mpsc::RecvTimeoutError::Timeout) if asked.elapsed() < ANSWER_WAIT && !stopped() => {}
+            Err(_) => return Err(tr!("ScreenCaptureKit no respondió", "ScreenCaptureKit did not answer").to_owned()),
+        }
+    }
 }
 
 /// `SCStreamErrorUserStopped`: *Stop Sharing* in macOS' own menu.
@@ -138,13 +160,15 @@ pub struct Stream {
 impl Stream {
     /// Starts capturing what `filter` shows, as `config` says, with samples of the `kinds` going
     /// to `on_sample` (on a queue of ScreenCaptureKit's) and why it stopped by itself (a window
-    /// closed, the permission taken back) to `on_stop`, with whether the user stopped it.
+    /// closed, the permission taken back) to `on_stop`, with whether the user stopped it. macOS is
+    /// not waited for any longer once `wanted` says no.
     pub fn start(
         filter: &SCContentFilter,
         config: &SCStreamConfiguration,
         kinds: &[SCStreamOutputType],
         on_sample: impl Fn(&CMSampleBuffer, SCStreamOutputType) + Send + Sync + 'static,
         on_stop: impl Fn(String, bool) + Send + Sync + 'static,
+        wanted: impl Fn() -> bool,
     ) -> Result<Self, String> {
         let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let on_stop = {
@@ -161,15 +185,32 @@ impl Stream {
         for kind in kinds {
             unsafe { stream.addStreamOutput_type_sampleHandlerQueue_error(receiver, *kind, None) }.map_err(|e| error_text(&e))?;
         }
-        call(|done| unsafe { stream.startCaptureWithCompletionHandler(Some(done)) })?;
-        Ok(Self { stream: Shared(stream), _output: Shared(output), stopped })
+        let started = ask(|done| unsafe { stream.startCaptureWithCompletionHandler(Some(done)) });
+        let this = Self { stream: Shared(stream), _output: Shared(output), stopped };
+        if let Err(e) = answer(&started, || !wanted()) {
+            // One given up on would capture once macOS gets to it: stopped then, not before, when
+            // there is nothing to stop yet.
+            std::thread::spawn(move || {
+                let _ = started.recv();
+                drop(this);
+            });
+            return Err(e);
+        }
+        Ok(this)
+    }
+
+    /// Goes on capturing as `config` says, not waiting any longer once `stopped`.
+    pub fn update(&self, config: &SCStreamConfiguration, stopped: impl Fn() -> bool) -> Result<(), String> {
+        call(stopped, |done| unsafe { self.stream.0.updateConfiguration_completionHandler(config, Some(done)) })
     }
 }
 
 impl Drop for Stream {
     fn drop(&mut self) {
         if !self.stopped.load(std::sync::atomic::Ordering::Acquire) {
-            let _ = call(|done| unsafe { self.stream.0.stopCaptureWithCompletionHandler(Some(done)) });
+            // The window may be waiting for this one: asked all the same, but not waited for long.
+            let asked = Instant::now();
+            let _ = call(|| asked.elapsed() > STOP_WAIT, |done| unsafe { self.stream.0.stopCaptureWithCompletionHandler(Some(done)) });
         }
     }
 }

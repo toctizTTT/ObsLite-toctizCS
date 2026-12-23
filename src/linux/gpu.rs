@@ -125,10 +125,8 @@ impl Drop for Scaler {
     }
 }
 
-/// A picture on the GPU as RGBA pixels in memory, at its size: (width, height, pixels).
-pub fn download(picture: &gst::Sample) -> Result<(u32, u32, Vec<u8>), String> {
-    let s = picture.caps().and_then(|c| c.structure(0)).ok_or("no caps")?;
-    let size = (s.get::<i32>("width").map_err(|e| e.to_string())? as u32, s.get::<i32>("height").map_err(|e| e.to_string())? as u32);
+/// A picture on the GPU as RGBA pixels in memory, at `size`: (width, height, pixels).
+pub fn download(picture: &gst::Sample, size: (u32, u32)) -> Result<(u32, u32, Vec<u8>), String> {
     let (pipeline, src, filter, sink) = to_memory()?;
     filter.set_property("caps", rgba_caps(size));
     play(&pipeline)?;

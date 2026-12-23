@@ -11,6 +11,7 @@
 <meta name="theme-color" content="#0d0e12">
 <meta name="color-scheme" content="dark">
 <link rel="icon" href="{{ROOT}}favicon.svg" type="image/svg+xml">
+<link rel="icon" href="{{ROOT}}favicon.png" type="image/png" sizes="96x96">
 <link rel="apple-touch-icon" href="{{ROOT}}apple-touch-icon.png">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Obs Lite">
@@ -140,7 +141,7 @@ h1 .soft{color:var(--text-3)}
 
 /* App mockup (colours from the app's own palette) */
 .app{container-type:inline-size;position:relative}
-.win{font-size:1.52cqw;font-family:var(--sans);color:#e6e7ea;background:#13141a;border:1px solid #3c404d;border-radius:.9em;overflow:hidden;box-shadow:0 40px 80px -30px rgba(0,0,0,.8),0 0 0 1px rgba(0,0,0,.4);line-height:1.3;user-select:none}
+.win{font-size:1.95cqw;font-family:var(--sans);color:#e6e7ea;background:#13141a;border:1px solid #3c404d;border-radius:.9em;overflow:hidden;box-shadow:0 40px 80px -30px rgba(0,0,0,.8),0 0 0 1px rgba(0,0,0,.4);line-height:1.3;user-select:none}
 .win-title{height:2.6em;background:#202020;display:flex;align-items:center;justify-content:center;position:relative;font-weight:600;font-size:1.05em}
 .win-title .ctl{position:absolute;right:1em;display:flex;gap:1.3em;color:#8d929e;font-size:.95em}
 .win-menu{height:2.2em;display:flex;align-items:center;gap:.8em;padding:0 1em;font-size:.95em}
@@ -154,7 +155,7 @@ h1 .soft{color:var(--text-3)}
 .cam{position:absolute;right:3.5%;bottom:5%;width:24%;aspect-ratio:4/3;border-radius:.25em;overflow:hidden;background:radial-gradient(120% 90% at 30% 20%,#4a5470,#232838);box-shadow:0 0 0 1px rgba(0,0,0,.35)}
 .cam::before{content:"";position:absolute;left:36%;top:22%;width:28%;aspect-ratio:1;border-radius:50%;background:#aab3c6}
 .cam::after{content:"";position:absolute;left:20%;top:62%;width:60%;height:60%;border-radius:50% 50% 0 0;background:#8d97ad}
-.docks{display:grid;grid-template-columns:1fr 1.45fr 1fr;gap:.45em;padding:.45em;background:#13141a}
+.docks{display:grid;grid-template-columns:1.1fr 1.15fr 1.1fr;gap:.45em;padding:.45em;background:#13141a}
 .dock{background:#2b2e38;border-radius:.35em;overflow:hidden;min-height:13.5em;display:flex;flex-direction:column}
 .dock-h{padding:.5em .7em;background:#1d1f26;font-size:.95em;font-weight:600}
 .dock-b{padding:.6em .7em;display:flex;flex-direction:column;gap:.5em;flex:1}
@@ -164,15 +165,15 @@ h1 .soft{color:var(--text-3)}
 .plus{margin-top:auto;align-self:flex-start;padding:.3em .7em;border-radius:.3em;background:#333743;color:#8d929e;font-size:.88em;white-space:nowrap}
 .ch{display:flex;flex-direction:column;gap:.3em;margin-bottom:.4em}
 .ch-top{display:flex;justify-content:space-between;font-size:.88em}
-.ch-top span:last-child{color:#969696;font-size:.82em}
+.ch-top span:last-child{color:#969696}
 .meter{position:relative;height:.5em;border-radius:.1em;overflow:hidden;background:linear-gradient(90deg,#17641e 0 66%,#6e520d 66% 83%,#7d1224 83%)}
 .meter i{position:absolute;inset:0;background:linear-gradient(90deg,#37d247 0 66%,#e5af24 66% 83%,#e33b57 83%);clip-path:inset(0 45% 0 0);animation:lvl 2.4s ease-in-out infinite}
-.meter.b i{animation-duration:1.9s;animation-delay:-.7s}
+.meter.mic i{animation-duration:1.9s;animation-delay:-.7s}
 @keyframes lvl{0%{clip-path:inset(0 58% 0 0)}12%{clip-path:inset(0 39% 0 0)}22%{clip-path:inset(0 50% 0 0)}37%{clip-path:inset(0 30% 0 0)}49%{clip-path:inset(0 54% 0 0)}63%{clip-path:inset(0 36% 0 0)}78%{clip-path:inset(0 61% 0 0)}90%{clip-path:inset(0 42% 0 0)}100%{clip-path:inset(0 58% 0 0)}}
 .slider{display:flex;align-items:center;gap:.6em}
 .slider .track{flex:1;height:.4em;border-radius:1em;background:linear-gradient(90deg,#4a6fd6 0 50%,#1d1f26 50%);position:relative}
 .slider .track::after{content:"";position:absolute;left:50%;top:50%;width:1.05em;height:1.05em;transform:translate(-50%,-50%);border-radius:50%;background:#f2f2f5;box-shadow:0 0 0 1px #13141a}
-.slider .spk{width:1.7em;height:1.5em;border-radius:.3em;background:#3c404d}
+.slider .spk{flex:none;width:2em;height:1.57em;border-radius:.3em;background:#3c404d;color:#e6e7ea}
 .ctrls{display:flex;flex-direction:column;gap:.42em}
 .b{background:#3c404d;border-radius:.3em;padding:.42em;text-align:center;font-size:.88em}
 .b.on{background:#c42b45;color:#fff}
@@ -181,7 +182,7 @@ h1 .soft{color:var(--text-3)}
 .b-pair .b:first-child{flex:1}
 .b-pair .b:last-child{width:2.1em;display:flex;align-items:center;justify-content:center;gap:.18em}
 .b-pair .b i{width:.2em;height:.75em;border-radius:.05em;background:#e6e7ea}
-.status{height:2.3em;display:flex;align-items:center;justify-content:flex-end;gap:1.1em;padding:0 1em;font-size:.82em;background:#13141a}
+.status{height:2.3em;display:flex;align-items:center;justify-content:flex-end;gap:1.1em;padding:0 1em;font-size:.88em;background:#13141a}
 .status .cpu,.status .size{color:#8d929e}
 .status .rec{display:flex;align-items:center;gap:.6em;font-weight:600;font-size:1.05em;font-variant-numeric:tabular-nums;color:#fff}
 .status .rec::before{content:"";width:.7em;height:.7em;border-radius:50%;background:#e33b57}
@@ -295,7 +296,7 @@ footer p{margin:0;max-width:44em}
 
 /* Responsive */
 @media (max-width:1040px){
-  .hero .wrap{grid-template-columns:1fr;gap:56px}
+  .hero .wrap{grid-template-columns:minmax(0,1fr);gap:56px}
   .hero .app{margin-top:0}
   .hero{padding-top:52px}
   .feats{grid-template-columns:1fr 1fr}
@@ -337,6 +338,10 @@ footer p{margin:0;max-width:44em}
   .top .btn-ghost{gap:5px}
   .gh-stars{gap:3px}
 }
+@media (max-width:340px){
+  .gh-stars{display:none}
+  .nw,.dl-row .btn{white-space:normal}
+}
 @media (prefers-reduced-motion:reduce){
   html{scroll-behavior:auto}
   .blink,.meter i{animation:none}
@@ -356,10 +361,12 @@ h1,h2,h3{overflow-wrap:break-word;hyphens:manual}
 .lang summary::-webkit-details-marker{display:none}
 .lang summary:hover,.lang[open] summary{color:var(--text);border-color:#4a4f5c}
 .lang summary svg{width:16px;height:16px}
-.lang ul{position:absolute;right:0;top:calc(100% + 8px);margin:0;padding:6px;list-style:none;background:var(--surface);border:1px solid var(--line-2);border-radius:12px;min-width:190px;box-shadow:0 20px 40px -10px rgba(0,0,0,.6);z-index:20}
+.lang ul{position:absolute;right:0;top:calc(100% + 8px);margin:0;padding:6px;list-style:none;background:var(--surface);border:1px solid var(--line-2);border-radius:12px;min-width:190px;max-height:calc(100vh - 88px);max-height:calc(100dvh - 88px);overflow-y:auto;box-shadow:0 20px 40px -10px rgba(0,0,0,.6);z-index:20}
 .lang li a{display:block;padding:7px 12px;border-radius:7px;text-decoration:none;color:var(--text-2);font-size:14.5px}
 .lang li a:hover{background:var(--surface-2);color:var(--text)}
 .lang li a[aria-current]{color:var(--text);font-weight:600}
+/* On a phone the button is far from the right edge: the menu hangs from the header instead */
+@media (max-width:560px){.lang{position:static}.lang ul{right:14px;top:calc(100% + 4px)}}
 /* Suggests the visitor's language, without redirecting */
 .lang-hint{background:var(--surface);border-bottom:1px solid var(--line);font-size:14px;color:var(--text-2)}
 .lang-hint .wrap{display:flex;align-items:center;gap:14px;min-height:44px;flex-wrap:wrap;padding-block:6px}
@@ -480,8 +487,8 @@ footer .langs a[aria-current]{color:var(--text-2)}
           <div class="dock">
             <div class="dock-h">{{t:m_mixer}}</div>
             <div class="dock-b">
-              <div class="ch"><div class="ch-top"><span>{{t:m_desktop}}</span><span>{{N:-12.4}} dB</span></div><div class="meter"><i></i></div><div class="slider"><span class="track"></span><span class="spk"></span></div></div>
-              <div class="ch"><div class="ch-top"><span>Mic/Aux</span><span>{{N:-18.0}} dB</span></div><div class="meter b"><i></i></div><div class="slider"><span class="track"></span><span class="spk"></span></div></div>
+              <div class="ch"><div class="ch-top"><span>{{t:m_desktop}}</span><span>-12.4 dB</span></div><div class="meter"><i></i></div><div class="slider"><span class="track"></span><svg class="spk" viewBox="0 0 28 22" aria-hidden="true"><path d="M6 8.2h2.3l4.6-3.4.6.4v11.6l-.6.4-4.6-3.4H6a1 1 0 0 1-1-1V9.2a1 1 0 0 1 1-1z" fill="currentColor"/><path d="M16.4 8.6a3.6 3.6 0 0 1 0 4.8M18.2 6.2a6.6 6.6 0 0 1 0 9.6" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></div></div>
+              <div class="ch"><div class="ch-top"><span>Mic/Aux</span><span>-18.0 dB</span></div><div class="meter mic"><i></i></div><div class="slider"><span class="track"></span><svg class="spk" viewBox="0 0 28 22" aria-hidden="true"><path d="M6 8.2h2.3l4.6-3.4.6.4v11.6l-.6.4-4.6-3.4H6a1 1 0 0 1-1-1V9.2a1 1 0 0 1 1-1z" fill="currentColor"/><path d="M16.4 8.6a3.6 3.6 0 0 1 0 4.8M18.2 6.2a6.6 6.6 0 0 1 0 9.6" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></div></div>
             </div>
           </div>
           <div class="dock">
@@ -494,14 +501,14 @@ footer .langs a[aria-current]{color:var(--text-2)}
             </div>
           </div>
         </div>
-        <div class="status"><span class="cpu" id="m-cpu">CPU: {{N:1.4}}%</span><span class="size"><span id="m-size">13 MB</span> · {{t:m_free}}</span><span class="rec" id="m-time">00:00:07</span></div>
+        <div class="status"><span class="cpu" id="m-cpu">CPU: 1.4%</span><span class="size"><span id="m-size">13 MB</span> · {{t:m_free}}</span><span class="rec" id="m-time">00:00:07</span></div>
       </div>
       <figcaption class="app-cap">{{t:mockup_caption}}</figcaption>
     </figure>
   </div>
 </section>
 
-<div class="readouts" aria-label="{{a:readouts_label}}">
+<div class="readouts" role="group" aria-label="{{a:readouts_label}}">
   <div class="wrap ro-grid">
     <div class="ro"><div class="ro-v">{{MSI_SIZE_NUM}}<small>{{MB}}</small></div><div class="ro-l">{{t:ro_installer}}</div></div>
     <div class="ro"><div class="ro-v">~{{N:1.5}}<small>%</small></div><div class="ro-l">{{t:ro_cpu}}</div></div>
@@ -699,7 +706,7 @@ footer .langs a[aria-current]{color:var(--text-2)}
   var plat = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || "";
   var os = /Android|iPhone|iPad|iPod/i.test(ua) ? "mobile"
     : /Win/i.test(plat + " " + ua) ? "windows"
-    : /Mac/i.test(plat) ? "mac"
+    : /Mac/i.test(plat) ? (navigator.maxTouchPoints > 1 ? "mobile" : "mac") // an iPad says it is a Mac
     : /CrOS/i.test(ua) ? "other"
     : /Linux|X11/i.test(plat + " " + ua) ? "linux" : "other";
 
@@ -734,7 +741,9 @@ footer .langs a[aria-current]{color:var(--text-2)}
   });
 
   function copy(text, btn, done) {
-    var ok = function () { var t = btn.textContent; btn.textContent = done; live.textContent = done; setTimeout(function () { btn.textContent = t; }, 1600); };
+    // The label is kept the first time: a second click finds "Copied" on the button.
+    var label = btn.dataset.label = btn.dataset.label || btn.textContent;
+    var ok = function () { btn.textContent = done; live.textContent = done; setTimeout(function () { btn.textContent = label; }, 1600); };
     if (navigator.clipboard) navigator.clipboard.writeText(text).then(ok, function () { window.prompt("", text); });
     else window.prompt("", text);
   }
@@ -795,17 +804,17 @@ footer .langs a[aria-current]{color:var(--text-2)}
   window.addEventListener("scroll", onScroll, { passive: true }); onScroll();
 
   // The mockup's recording timer and CPU readout, only while the page is visible.
-  var t = 7, timer = $("m-time"), cpu = $("m-cpu"), size = $("m-size"), ttl = $("m-ttl"), dec = {{j:decimal}};
+  var t = 7, timer = $("m-time"), cpu = $("m-cpu"), size = $("m-size"), ttl = $("m-ttl");
   var pad = function (n) { return (n < 10 ? "0" : "") + n; };
   setInterval(function () {
     if (document.hidden) return;
     t++;
     timer.textContent = pad(Math.floor(t / 3600)) + ":" + pad(Math.floor(t / 60) % 60) + ":" + pad(t % 60);
     ttl.textContent = "● " + timer.textContent + " · Obs Lite";
-    // About 1.9 MB a second, written as the app writes it (one decimal below 10).
+    // About 1.9 MB a second, written as the app writes it: a point in every language.
     var mb = t * 1.9, gb = mb / 1024;
-    size.textContent = gb >= 1 ? gb.toFixed(1) + " GB" : mb < 10 ? mb.toFixed(1) + " MB" : Math.round(mb) + " MB";
-    if (t % 2 === 0) cpu.textContent = "CPU: " + (1.2 + Math.random() * 0.5).toFixed(1).replace(".", dec) + "%";
+    size.textContent = gb >= 1 ? gb.toFixed(1) + " GB" : Math.round(mb) + " MB";
+    if (t % 2 === 0) cpu.textContent = "CPU: " + (1.2 + Math.random() * 0.5).toFixed(1) + "%";
   }, 1000);
 })();
 </script>

@@ -14,7 +14,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{CloseHandle, HANDLE, RECT};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, RECT, WAIT_OBJECT_0};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_BOX, D3D11_FENCE_FLAG_NONE, D3D11_QUERY_DESC,
     D3D11_QUERY_EVENT, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, ID3D11Device, ID3D11Device5, ID3D11DeviceContext,
@@ -40,6 +40,8 @@ const FRAME_TEXTURES: usize = 12;
 /// Frames kept out of reuse after the encoder takes them: it reads them on another GPU engine
 /// and does not report when it is done.
 const IN_FLIGHT: usize = 4;
+/// How long a conversion is waited for: Windows restarts a GPU that does not answer for 2 s.
+const CONVERT_WAIT: Duration = Duration::from_secs(1);
 /// How long stopping waits for the encoding threads: draining the encoder takes well under a
 /// second.
 const STOP_WAIT: Duration = Duration::from_secs(10);
@@ -203,8 +205,9 @@ impl Canvas {
     /// hardware encoder reads the frame on another GPU engine, without waiting for this
     /// context, so handing it over earlier showed up as half-drawn frames. A GPU that cannot
     /// convert fails the recording: its frames would be empty (green). Returns `drawn` as it was
-    /// converted.
-    fn snapshot(&self, slot: usize) -> windows::core::Result<u64> {
+    /// converted, or `None` if the GPU did not finish (a game that keeps it busy for longer than
+    /// `CONVERT_WAIT`) or `stop` came first: the slot may still hold an older picture.
+    fn snapshot(&self, slot: usize, stop: &AtomicBool) -> windows::core::Result<Option<u64>> {
         let ctx = &self.context.0;
         let drawn;
         let mut fence_target = None;
@@ -227,19 +230,31 @@ impl Canvas {
                 ctx.Flush();
             }
             if let Some(event) = fence_target {
-                WaitForSingleObject(event, 50);
+                let deadline = Instant::now() + CONVERT_WAIT;
+                loop {
+                    if WaitForSingleObject(event, 50) == WAIT_OBJECT_0 {
+                        return Ok((!stop.load(Ordering::Acquire)).then_some(drawn));
+                    }
+                    if stop.load(Ordering::Acquire) || Instant::now() >= deadline {
+                        return Ok(None);
+                    }
+                }
             } else if let GpuSync::Query(query) = &self.converted {
-                for _ in 0..50 {
+                let deadline = Instant::now() + CONVERT_WAIT;
+                loop {
                     let mut done = BOOL(0);
-                    let data = Some((&raw mut done).cast());
-                    if ctx.GetData(&query.0, data, size_of::<BOOL>() as u32, 0).is_ok() && done.as_bool() {
-                        break;
+                    ctx.GetData(&query.0, Some((&raw mut done).cast()), size_of::<BOOL>() as u32, 0)?;
+                    if done.as_bool() {
+                        return Ok(Some(drawn));
+                    }
+                    if stop.load(Ordering::Acquire) || Instant::now() >= deadline {
+                        return Ok(None);
                     }
                     thread::sleep(Duration::from_millis(1));
                 }
             }
+            Ok(Some(drawn))
         }
-        Ok(drawn)
     }
 }
 
@@ -658,12 +673,13 @@ fn produce_frames(inner: &Inner) {
     // `drawn` at the last conversion, and its slot.
     let mut last: Option<(u64, usize)> = None;
     while !inner.stop.load(Ordering::Acquire) {
-        let now = inner.clock.elapsed();
-        let due = Duration::from_nanos(n * 1_000_000_000 / fps);
         if !inner.started.load(Ordering::Acquire) || !inner.canvas.ready.load(Ordering::Acquire) {
             thread::sleep(Duration::from_millis(1));
             continue;
         }
+        // Read once started: the clock is restarted then.
+        let now = inner.clock.elapsed();
+        let due = Duration::from_nanos(n * 1_000_000_000 / fps);
         if now < due {
             // Straight to the frame due, but at most 100 ms at a time, so a stop is seen soon.
             thread::sleep((due - now).min(Duration::from_millis(100)));
@@ -683,8 +699,10 @@ fn produce_frames(inner: &Inner) {
         } else {
             let (slot, dropped) = inner.queue.lock().unwrap().free_slot();
             inner.lagged.fetch_add(dropped, Ordering::Relaxed);
-            match inner.canvas.snapshot(slot) {
-                Ok(drawn) => last = Some((drawn, slot)),
+            match inner.canvas.snapshot(slot, &inner.stop) {
+                Ok(Some(drawn)) => last = Some((drawn, slot)),
+                // Left out: the frames due meanwhile count as lagged, and the last one stays.
+                Ok(None) => continue,
                 Err(e) => {
                     let what = tr!("la GPU no pudo convertir la imagen", "the GPU could not convert the picture");
                     inner.output.lock().unwrap().record_error(format!("{what}: {e}"));

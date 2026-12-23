@@ -38,16 +38,23 @@ cargo test --locked
 | `win::encoder::the_canvas_turns_on_the_device_lock_itself` | Windows only, skipped without a GPU: creating the encoder's canvas turns on the lock of the capture device's immediate context, which capture, the encoder and the window share. |
 | `win::encoder::a_moved_webcam_leaves_the_screen_behind_it` | Windows only, skipped without a GPU: on a still screen, a webcam moved, then resized, then stopped leaves the screen as it was at its old place, with no copy of it left behind. |
 | `win::duplication::pointer_shapes_become_icon_bitmaps` | The pointer shapes Windows gives with the screen (monochrome, colour, and colour that inverts the screen) become the icon pictures GDI draws, row by row; a shape cut short or of no size is not used. |
+| `win::duplication::a_screen_refused_for_a_moment_is_tried_again` | Windows: a screen that cannot be duplicated for a moment is tried again and used; one refused for good (rotated, another graphics card) is not tried twice; and one refused all the time gives up in under 2 s. |
 | `win::duplication::pointer_shapes_are_drawn_as_windows_draws_them` | Windows only: each kind of pointer shape, drawn with GDI over known pixels, keeps, inverts, blacks out or whitens each pixel as its masks say, and a colour pointer's clear pixels keep the screen. |
 | `win::duplication::a_display_is_duplicated_with_the_pointer` | Windows only, skipped where the screen cannot be duplicated (CI, remote sessions): the main display is duplicated with the pointer drawn on it, the first picture comes at once even on a still screen, and stopping ends the thread without an error. |
 | `win::capture::a_window_fills_its_screen_only_alone_on_it` | Windows only, skipped where no window can show on top: a window is taken as filling its screen (so the screen is duplicated instead of it) only when its rectangle is exactly the screen's and no other window shows over it there; its own dialog and a click-through overlay over it do not count. Not when another window shows over it, even small and in a corner, nor when it reaches past the screen (into another one, or as a maximized window does), nor minimized, hidden or closed. A full-screen window flashes for a moment. |
 | `win::capture::the_main_screen_comes_first` | Windows only, skipped without a screen: the first source listed is the main screen, the one picked when no source was saved. |
+| `win::capture::a_window_gives_at_least_the_frames_asked_for` | Windows: on screens of 59.94 to 360 Hz, the time asked for between two frames of a window lets through at least 5, 30, 60 or 120 of them a second (or all the screen shows), and less than twice as many; also at least that many where Windows does not know the rate. |
 | `win::capture::a_closed_window_ends_its_capture` | Windows only, skipped where windows cannot be captured: Window Capture runs while its window is open and ends without an error once it is closed, so the window can look for a new one of the same name. |
-| `win::capture::a_preview_shows_the_frame_captured_while_hidden_even_if_no_more_frames_arrive` | Windows only, skipped without a D3D11 device: a blue preview is hidden, the capture gets a single green frame, and the shown preview turns green even though no more frames arrive. |
+| `win::capture::a_lost_graphics_device_ends_the_wait_for_messages` | Windows: the thread of Window Capture, which looks four times a second, stops waiting for frames once its graphics device is lost, and not as if the window filled its screen. |
+| `win::capture::a_preview_shows_the_frame_captured_while_hidden_even_if_no_more_frames_arrive` | Windows only, skipped without a D3D11 device: a blue preview is hidden, the capture gets a single green frame, and the shown preview turns green even though no more frames arrive. A frame that comes before the next picture is due is shown too once no more have come for that long, and not before. |
 | `win::capture::a_lasting_picture_is_kept_without_a_copy_and_never_copied_into` | Windows only, skipped without a D3D11 device: a duplication's picture is kept for screenshots as it is, without a copy; a Windows Graphics Capture frame after it (a window that stopped filling its screen) gets a copy of its own, and the duplication's picture is left unchanged. |
 | `win::capture::the_executable_of_a_process_is_named` | Windows: the executable name of a process is read with the least access a process can be asked for (so also for a game behind an anti-cheat), and a process that does not exist has none. |
 | `win::mf::hardware_encoders_give_their_memory_back` | Windows, ignored by default (needs a GPU with a hardware H.264 encoder; `cargo test --release -- --ignored`): five rounds of a new D3D device and a hardware encoder on it, 30 frames each, then everything dropped; the process's GPU memory must not grow. |
+| `win::mf::a_list_lent_to_a_recording_comes_back_for_the_next` | Windows: the list of hardware encoders is lent to one recording at a time, comes back when that recording's encoder is gone, and does not after an encoder that failed. |
+| `win::mf::two_recordings_at_once_have_an_encoder_each` | Windows, ignored by default (needs a GPU with a hardware H.264 encoder): two hardware encoders open at once, of 1280×720 and 1920×1080: the second encodes 30 frames and is shut down, and the first still encodes its 30. Before, the first failed with "Shutdown() has been called" (seen with Quick Sync). |
 | `win::mf::start_codes_become_lengths` | Windows: H.264 from the encoder, NAL units after 3- and 4-byte start codes and zeros at the end, becomes each NAL unit after its length, as MP4 keeps it; data that does not start with a start code is not taken apart. |
+| `win::mf::a_windows_without_media_foundation_says_what_to_install` | Windows: a DLL Windows does not have is told as missing, and the error for a Windows without Media Foundation (N, KN) names the Media Feature Pack. |
+| `win::mf::the_software_encoder_takes_the_smallest_region` | Windows, skipped without a GPU video processor: the smallest region that can be drawn, 34×34, opens in the software H.264 encoder. |
 | `win::mf::the_decoder_configuration_holds_the_parameter_sets` | Windows: the `avcC` written for the video holds the SPS and PPS of a keyframe, with the chroma format and bit depths for High profile and without them for Main; a frame without both gives none. |
 | `win::mf::the_sps_says_the_colours_are_bt709` | Windows: Quick Sync's SPS, which gives the signal type but no colour description, gets BT.709 primaries, transfer and matrix, with the rest kept bit for bit and its emulation prevention byte put back; the same for an SPS without the signal type and one without a VUI. An SPS that says it already, or is cut short, is left as it is; in a keyframe only the SPS changes, and other frames pass untouched. |
 | `win::mf::a_written_recording_plays_back_on_windows` | Windows, skipped without a GPU video processor: 90 frames from the software H.264 encoder and 3 s of AAC, written by our MP4 writer, are read back by Media Foundation's own reader, which decodes all 90 frames and 2.9 to 3.2 s of sound. |
@@ -66,6 +73,7 @@ cargo test --locked
 | `mac::encoder::finishing_the_aac_encoder_keeps_the_last_samples` | macOS: at the end the AAC encoder is given the rest of the samples and hands over what it still holds, so the packets cover every sample. |
 | `mac::encoder::aac_packets_come_timed_from_the_first_sample` | macOS: AudioToolbox encodes PCM given in uneven blocks into AAC packets 1024 samples apart, the encoder's lead placed before time 0. |
 | `mac::encoder::a_frame_is_encoded_as_h264` | macOS: VideoToolbox makes the encoder, which repeats a still picture in GPU memory at the frame rate and hands its H.264 packets to the replay buffer (waited for, not timed, so a slow machine only takes longer). |
+| `mac::encoder::a_frame_too_large_for_the_hardware_is_encoded_too` | macOS: the same with a picture of 5120×2880, for which macOS uses its encoder in software: it holds more frames than it is given before the first one comes out, unless told to finish them. |
 | `mac::camera::wide_cameras_are_scaled_to_1280_keeping_their_shape` | macOS: a camera wider than 1280 is scaled to 1280 wide with its shape kept (1920×1080 to 1280×720), and only when that comes out in whole, even pixels, so that the shape stays the same; smaller cameras are left as they are. |
 | `mac::camera::larger_pictures_than_expected_are_scaled_once` | macOS: when the pictures arrive larger than the active format said (1920×1080 with the 1280×720 format), AVFoundation is asked to scale them to 1280 wide; only for the format's shape, which AVFoundation's header asks for, and each size once at most, so a camera that ignores the request and keeps changing size is not reconfigured over and over. |
 | `mac::camera::larger_pictures_are_left_out_only_while_scaling` | macOS: pictures wider than the size asked for are left out for up to 750 ms after asking, as ones from before the camera was scaled down; not ones at that size, not when nothing was asked for, not after that time (a camera that ignores the request), and never while recording. |
@@ -73,9 +81,14 @@ cargo test --locked
 | `mac::camera::spare_buffers_of_another_size_are_not_reused` | macOS: the last picture's buffer is reused for the next only when it holds exactly that picture's size; a larger one (from before the camera was scaled down) or a smaller one is replaced by a new buffer of the exact size. |
 | `mac::capture::a_running_application_is_found_by_its_name` | macOS: the process of each running application is found by its name, without waiting for a listing, and none for a name nobody has. |
 | `mac::capture::a_window_that_does_not_exist_is_not_open` | macOS: a window id that does not exist is not taken for an open window. |
+| `mac::capture::a_display_is_told_by_its_own_name` | macOS: each display that is awake has a lasting name of its own, one no other has, and a size; a display that does not exist is not connected. |
+| `mac::capture::the_size_of_a_window_is_read` | macOS: the size of a window is read, and none for a window that does not exist. |
+| `mac::capture::a_frame_that_came_while_the_preview_was_hidden_is_shown_after` | macOS: a frame that comes while the preview is hidden makes no picture, and makes it once the preview is shown, without another frame. |
+| `mac::capture::recording_keeps_the_display_awake_and_lets_it_sleep_again` | macOS: the request that keeps the display awake is made and ended. |
 | `mac::audio::microphones_have_names_and_ids` | macOS: input devices are listed with their name and id; desktop audio has no devices. |
 | `mac::audio::a_block_newer_than_now_counts_as_no_quiet` | macOS: a block of sound stored between reading the clock and reading when the last one came does not underflow the silence check. |
 | `mac::hotkeys::stored_combinations_become_hotkeys` | macOS: combinations as Settings stores them, Command included, become system hot keys; unknown modifiers and keys alone do not. |
+| `mac::hotkeys::a_letter_is_the_key_that_types_it_on_the_users_keyboard` | macOS: with some keys of a French and a German keyboard, a combination with Ctrl or Command is set on the key that types its letter or sign, with Shift or without; one that no key types, or with Alt alone, by its place on a US keyboard. A key that would be stored under the name of a sign another key types is not taken. |
 | `mac::sys::the_first_language_obs_lite_has_is_used` | macOS: the first of the user's preferred languages that Obs Lite has is used (Chinese by script), English if none. |
 | `mac::sys::notification_text_cannot_end_the_script_string` | macOS: quotes and backslashes in a notification's text stay inside its AppleScript string. |
 | `mac::sys::the_local_time_is_a_date` | macOS: the local time is a plausible date and time. |
@@ -86,7 +99,9 @@ cargo test --locked
 | `app::an_audio_input_that_fails_during_a_session_is_told` | Windows only: a microphone that fails while the replay buffer runs is told once, again when a recording starts in that session, and once when it works again; not while nothing is recorded, nor desktop audio on a computer with no output. |
 | `app::a_replay_buffer_that_stopped_by_itself_can_still_be_saved` | Windows and macOS: a replay buffer whose capture ended by itself is kept and saved afterwards, also after a save that failed, and then let go; one the user stopped is not kept. |
 | `app::a_recording_the_capture_cut_short_says_why_once_saved` | A recording that ended because the capture failed is saved with a message that has the reason and the link to the file; one that ended normally has only the link. |
-| `app::a_display_whose_capture_broke_off_is_tried_again_once` | Windows and Linux: a preview of a display that ended with an error is started again, but not twice in five seconds; one of a window is not. |
+| `app::a_display_whose_capture_broke_off_is_tried_again_once` | A preview of a display that ended with an error is started again, but not twice in five seconds; so is one of a window still open, on Windows and macOS, but not one of a closed window. |
+| `app::a_display_back_with_another_handle_is_the_source_again` | Windows and macOS, skipped without a screen: a selected display whose handle is no longer valid is looked for by the monitor's own identity: another one with the same name is never taken for it, and once it is connected again it is selected with its region, and the error leaves the status bar. One that stood in for the saved source, or was never chosen, comes back without being saved as it; the saved display, if it is there by then, goes first, with its region. A display that is connected but cannot be captured is not looked for. |
+| `app::a_saved_display_is_found_by_its_name_in_every_language` | In English and Chinese (whose brackets are others), a saved display is found again after it was turned, also when it was saved in one language and is listed in another, and none is taken for a saved window that is not open. On Linux its connector's name is enough, whatever its number. |
 | `app::a_recording_does_not_start_on_a_window_that_is_gone` | Windows and macOS: the hotkey with the selected window closed starts nothing and says why, its new window goes on being looked for, and a region being drawn is called off. |
 | `app::an_application_without_a_window_keeps_its_audio` | Windows only: a captured application with no window to list, still running, keeps its channel when a session starts and when its capture is started again; once its process is another program, it is dropped. |
 | `app::a_recording_cut_short_is_repaired_at_start_up` | At start-up every recording cut short becomes a regular MP4, one after another, and the status bar says so with a link; a finished or missing one is left alone without a message. The settings are marked before each repair: one that did not end is tried once more and then forgotten, so a file that crashed it does not crash every start. One whose folder is not there (a drive not plugged in) is tried again at the next start. |
@@ -160,7 +175,7 @@ cargo test --locked
 | `app::titles_have_a_font_with_or_without_the_systems` | On Windows the system's Segoe UI is found and drawn first, with Segoe UI Semibold for titles; elsewhere, or without it, titles use the bundled font. Either way the title font exists and draws the language's letters. |
 | `app::sizes_read_as_the_file_manager_shows_them` | Sizes in the status bar are 1024-based as in the file manager: MB below 1 GB, then GB, then TB from 1024 GB, with one decimal below 10 of each, so a recording of a still screen does not read 0 MB. |
 | `app::clickable_texts_show_the_pointing_hand` | The status bar's new-version link, a saved file's text and its *Show in folder* link, and *Report a bug* in Settings show the pointing hand under the pointer; a plain text such as the CPU keeps the text cursor. |
-| `app::the_system_font_draws_chinese_and_japanese` | Where the system has the font, the language names and texts can be drawn (skipped for a language whose font is missing). On Windows the font is the system file mapped into memory, not read into it. |
+| `app::the_system_font_draws_chinese_and_japanese` | Where the system has the font, the language names and texts can be drawn, also when the font comes with the number of a style of a variable one (skipped for a language whose font is missing). On Windows the font is the system file mapped into memory, not read into it. |
 | `linux::encoder::a_file_still_being_written_is_waited_for` | Linux: finishing a file waits for as long as it grows, even past the time it waits with nothing written, and gives up after that time when nothing more is written. |
 | `linux::encoder::audio_times_keep_counting_past_a_hundred_hours` | Linux only: audio times are right past 106.75 hours, where nanoseconds counted in 64 bits overflowed and every later sound was dropped. |
 | `linux::encoder::stretch_fills_the_frame_as_the_resize_does` | Linux only: a frame stretched into the wider canvas matches the bilinear resize of the same picture, and a region stretches from where it starts. |
@@ -171,7 +186,7 @@ cargo test --locked
 | `linux::encoder::aac_codec_data_describes_lc_48k_stereo` | Linux only: the AAC stream description given to the muxer before any audio is AAC-LC, 48 kHz, stereo. |
 | `linux::encoder::frames_on_the_gpu_are_recorded_and_cropped` | Linux only, skipped without VA-API (CI): colour-bar frames on the GPU are converted and encoded there into a file that finishes: 320×240; an odd 321×241, cropped to 320×240; and a 32×64 region, which decodes to the cyan bar it lies on. |
 | `linux::encoder::the_webcam_is_put_on_frames_on_the_gpu` | Linux only, skipped without VA-API: a red webcam picture given once, before the frames, is in its place on the last decoded picture, and the bars show beside it; stopping takes under 5 s (10 s before the fix: the webcam's input never ended). |
-| `linux::encoder::the_recorded_part_is_cropped_from_what_the_frame_has` | Linux only: the crop for frames on the GPU: none for a whole frame, the even size for an odd one, the region, what is left of it when a window shrank into it, and nothing when it shrank past it (before the fix, the whole window was recorded). |
+| `linux::encoder::the_recorded_part_is_cropped_from_what_the_frame_has` | Linux only: the crop for frames on the GPU, of the whole frame or of the window GNOME says is in it: none for a whole frame, the even size for an odd one, the region, what is left of it when a window shrank into it, and nothing when it shrank past it (before the fix, the whole window was recorded). |
 | `linux::encoder::a_webcam_smaller_than_the_compositor_takes_is_still_recorded` | Linux only, skipped without VA-API: a 12×8 webcam picture (a small webcam in a small region) is recorded in its place; before the fix, VA-API's compositor refused it and the recording stopped. |
 | `linux::encoder::a_muxer_does_not_overwrite_a_file_created_after_naming` | Linux only: starting to write a recording refuses a path where a file was created after the name was chosen, and leaves that file's bytes as they were. |
 | `linux::encoder::a_first_frame_that_does_not_get_through_fails_at_once` | Linux only: starting a recording on the GPU waits for the first frame's surface, and fails at once when the conversion refuses the frame, or after 3 s when nothing comes back, so frames are taken in memory instead of recording without video. |
@@ -193,6 +208,7 @@ cargo test --locked
 | `linux::hotkeys::hotkeys_become_portal_triggers` | Linux only: "Ctrl+Alt+R" becomes the shortcut text the desktop expects ("CTRL+ALT+r"); unknown modifiers are rejected. |
 | `linux::hotkeys::a_shortcut_the_desktop_gave_no_key_is_told` | Linux only: a proposed shortcut that the desktop's answer leaves out, or gives an empty trigger, is reported as having no key (push-to-talk then lets Mic/Aux through). |
 | `linux::hotkeys::a_release_overtaken_by_its_press_is_dropped` | Linux only: presses and releases come in two streams; an event older than the last one passed on for the same shortcut is dropped, so a quick tap cannot leave push-to-talk held. |
+| `linux::hotkeys::push_to_talk_works_again_where_the_desktop_gives_no_times` | Linux only: with every event at the time 0 (KDE Plasma), each press and release of push-to-talk is passed on; only a press that comes together with a release already passed on is dropped. |
 | `linux::hotkeys::rebinding_discards_the_previous_shortcut_error` | Linux only: rebinding clears a queued error from the old portal request, ignores an old request failing afterwards, and still reports a current failure once without an old one overwriting it. No desktop portal is needed. |
 | `linux::hotkeys::a_late_listener_cannot_take_the_newer_bindings_session` | Linux only: a delayed listener from an old binding cannot take and close the current binding's session; the next current listener can still replace it. No desktop portal is needed. |
 | `linux::hotkeys::a_late_poll_cannot_replace_the_current_listeners_wake_up` | Linux only: an old poll registering after its replacement cannot displace the replacement's wake-up; the next rebind wakes the current listener. No desktop portal is needed. |
@@ -207,7 +223,7 @@ cargo test --locked
 | `win::preview::the_built_in_shaders_are_the_source_compiled` | Windows only: the shader bytes built into the program are the shader's source compiled by the compiler that comes with Windows. |
 | `capture::preview_downscale_matches_the_straightforward_average` | The faster preview scaling gives exactly the same pixels as adding each source pixel one by one, at odd sizes and with padded rows, and for the largest blocks a Windows preview can have (16384×511 to 64×1, 511 rows by 256 columns), a tall source (300×16384 to 64×3495) and a usual screen (4096×2160 to 64×33), all white and varied. |
 | `capture::preview_downscale_divides_exactly_up_to_the_largest_blocks` | The multiplication that stands in for the preview's divisions gives exactly the divided value, without overflowing, for every block up to 2049 rows by 1024 columns (a source 65536 pixels wide, wider than graphics cards make pictures). |
-| `config::region_is_clipped_to_the_source_with_even_sides` | A region survives the source changing size and keeps even sides for H.264. |
+| `config::region_is_clipped_to_the_source_with_even_sides` | A region survives the source changing size and keeps even sides for H.264; one with a side of 16 to 33 pixels is made 34, inside the source, and a smaller one is not taken. |
 | `app::a_selection_on_the_preview_maps_to_source_pixels` | A rectangle dragged on the preview becomes the right region, and a click selects nothing. |
 | `audio::denoiser_keeps_the_stream_length_in_whole_frames` | Noise suppression neither loses nor invents samples. |
 | `audio::denoiser_keeps_silence_silent` | Noise suppression adds nothing to silence. |
@@ -225,7 +241,10 @@ cargo test --locked
 | `camera::the_webcam_goes_anywhere_and_stays_inside_the_picture` | The webcam overlay at any place and size stays inside the picture, and where it is drawn gives back its place. |
 | `camera::the_window_is_woken_at_the_preview_rate_not_the_cameras` | Several camera pictures before the window draws again wake it once, for when the window wants the next one, and every picture is still kept; after the window drew again, the next picture wakes it again. |
 | `camera::a_camera_saved_in_a_corner_stays_there` | Settings from before free placement (a corner and a size) give the same place; out-of-range values are brought back. |
-| `app::dragging_the_webcam_moves_or_resizes_it` | Dragging the webcam moves it by as much; dragging its corner resizes it from its top left, keeping its aspect. |
+| `app::dragging_the_webcam_moves_or_resizes_it` | Dragging the webcam moves it by as much; dragging its corner resizes it from its top left, keeping its aspect; past the size that fits it stays that size, in its place. |
+| `app::a_region_starts_where_the_mouse_was_pressed` | A region dragged on the preview starts at the pixel where the button went down, not where egui tells the drag from a click, 6 points further. |
+| `app::the_free_space_is_asked_for_without_waiting` | The free disk space comes without the window waiting for it: one question at a time, every five seconds, and with a drive that does not answer the last figure stays. |
+| `app::a_recordings_folder_that_cannot_be_opened_is_said` | *Show Recordings* with a folder that cannot be made says why, without the window waiting for the answer. |
 | `app::a_source_is_changed_by_right_clicking_it` | Right-clicking a row in Sources opens that source's options and no other: the webcam's *Remove Camera* removes it; the display's menu has *Select Region…*. |
 | `camera::removing_a_camera_stuck_in_its_driver_does_not_freeze_the_window` | A camera whose thread waits for a picture that never comes is removed within the 2 s it is waited for, and nothing from it reaches a recording any more. |
 | `linux::camera::listing_cameras_leaves_no_closed_connection_on_the_shared_provider` | Linux only, skipped without GStreamer's PipeWire plugin (installed in CI): listing cameras through a disconnected socket finishes, without handing it to the shared provider (which sometimes waited forever on one), and leaves the provider's connection fd reset. A test-only lock keeps audio device enumeration off the singleton provider during this fixture. No desktop or camera is required. |
@@ -237,6 +256,11 @@ cargo test --locked
 | `linux::sys::the_distributions_name_is_read_from_os_release` | Linux only: the bug report's system starts with `PRETTY_NAME` from os-release, with or without quotes; an empty or missing one gives none. |
 | `linux::sys::a_granted_folder_shows_without_a_trailing_slash` | Linux only: that real path is shown as `/home/…/Descargas`, not `/home/…/Descargas/`. |
 | `linux::capture::rows_are_read_where_the_desktop_says_they_are` | Linux only: frames in memory are read with the row offset and stride the desktop gives with the buffer, and a buffer too small for its picture is not read. |
+| `linux::capture::a_window_is_read_where_its_crop_says_it_is` | Linux only: a window that comes in a frame as big as its screen with a crop (as GNOME sends it) has the size and the pixels of the crop, in a screenshot too; an empty crop, one past the frame or the whole frame changes nothing. |
+| `linux::capture::a_rotated_screen_is_turned_upright` | Linux only: pictures tagged as turned (as Sway sends a rotated screen) come out upright, others untouched; without the element that turns them, as on the GPU, the turn is noticed. |
+| `linux::portal::a_token_cut_short_is_not_used` | Linux only: a saved choice of screen or window that is empty or cut short is not sent to the desktop, which would refuse it at every start. |
+| `linux::capture::frames_are_taken_as_they_come_whatever_the_gap_between_the_first_two` | Linux only: pictures from a source that states no rate, the second half a second after the first, are all taken, also with an empty buffer after each, as GNOME sends when only the pointer moves (videorate kept two a second), with the last one there at once; of a faster source no more than the session uses are taken, and always the last. |
+| `linux::capture::frames_are_taken_on_the_beat` | Linux only: a frame taken a little late does not delay the next one, and after a still picture the beat starts again. |
 | `linux::tests::a_call_that_does_not_answer_is_waited_for_a_moment_only` | Linux only: a portal call made from the window is waited for a moment at most. |
 | `tray::idle_icon_is_grey_with_the_same_alpha` | The idle tray icon. |
 | `tray::replay_icon_keeps_color_with_half_alpha` | The tray icon while only the replay buffer runs: same colours, half the opacity. |
@@ -250,7 +274,7 @@ cargo test --locked
 | `update::installed_copies_are_told_apart_from_portable_ones` | A copy in `%LOCALAPPDATA%\Programs\obs-lite` (in any letter case) counts as installed, so the update link offers the installer; anywhere else, a subfolder there included, counts as portable. |
 | `win::sys::a_mapped_file_reads_as_its_bytes` | Windows only: a file mapped into memory reads as its bytes, and can be deleted once unmapped; an empty or missing file is not mapped. |
 | `win::sys::a_second_start_shows_the_first_window_until_it_closes` | Windows only: a second start with the same settings (any case of the path) does not run and asks the first to show its window; once the first is closing, a start runs and the closing one is not asked; a portable copy with other settings runs beside it. |
-| `win::sys::explorer_is_started_from_the_windows_folder_with_the_path_in_quotes` | Windows only: Explorer is started by its full path in the Windows folder, and paths are given to it in quotes, so a comma in a folder name does not cut it. |
+| `win::sys::explorer_is_started_from_the_windows_folder_with_the_path_in_quotes` | Windows only: Explorer is started by its full path in the Windows folder, and paths are given to it in quotes, so a comma in a folder name does not cut it, and with every "/" as a backslash, as Explorer opens another folder otherwise. |
 | `win::sys::sha256_matches_the_standard_test_vector` | Windows only: SHA-256 from Windows' own cryptography gives the standard result for "abc". |
 | `win::sys::the_installer_is_not_run_from_a_path_cmd_would_change` | Windows only: a path with `%` or a quote is refused rather than given to cmd, and `cmd.exe` and `msiexec.exe` are taken from the system folder. |
 | `app::a_closed_window_is_followed_only_to_a_new_one_of_its_process` | Windows and macOS: the window taken for the new one of a game that closed its own has the same name, was not there before and is of the same process. |
@@ -275,11 +299,12 @@ cargo test --locked
 | `app::a_file_saved_at_the_same_moment_does_not_hide_a_failed_save` | A failed save and a file saved in the same pass of the window: the status bar shows the error. |
 | `win::sys::the_notice_dot_is_round_with_a_smoothed_edge` | The notice's dot, at 10, 15 and 20 pixels, is the same mirrored and turned; its middle is the full colour and its corners the background; only the pixels within one of the edge are mixed, and its area is within 3% of a circle's. |
 | `app::push_to_talk_acts_on_press_and_release_the_others_on_press` | Each push-to-talk hotkey (first or second combination) acts when pressed and when let go; every other hotkey only when pressed, so letting go of Start / Stop does not stop what it started. |
-| `app::push_to_talk_lets_the_mic_through_only_while_held` | With push-to-talk set, the running Mic/Aux input gets its volume only while the hotkey is held, and a restarted one starts with the same; with both combinations held, letting go of one keeps it heard; a muted Mic/Aux stays muted while it is held; with the hotkeys let go (Settings open) it is heard again, and push-to-talk starts again with its hotkey up. |
+| `app::push_to_talk_lets_the_mic_through_only_while_held` | With push-to-talk set, the running Mic/Aux input gets its volume only while the hotkey is held, and a restarted one starts with the same; with both combinations held, letting go of one keeps it heard; a muted Mic/Aux stays muted while it is held; with the hotkeys let go (Settings open) it is heard again, and push-to-talk starts again with its hotkey up; turned off because the desktop said it has no key, a press of it turns it on again. |
 | `app::push_to_talk_that_cannot_be_registered_does_not_silence_the_mic` | A push-to-talk hotkey that another application holds (both, when there are two), one that is another action's combination, or one set where global hotkeys are unavailable, does not leave Mic/Aux silent for good; only the registered ones are counted when the desktop leaves them without a key. |
 | `app::both_combinations_of_an_action_are_registered_once_each` | The first and second combinations are registered with their own ids and names ("(2)" after the second), push-to-talk's as its first and second, and a combination given twice only once, for the first action that has it. |
 | `app::a_second_combination_is_added_and_moves_up_when_the_first_is_cleared` | In Settings, a second combination waiting for a key is set by it, takes it from another action that had it, moves up when the first is cleared (not on Linux, where the desktop keeps the shortcut under the second one's id), and is not added when Escape is pressed. |
 | `app::a_key_alone_is_one_let_go_with_no_other_pressed_since_the_wait_began` | In Settings, letting go of Shift after a refused Shift+T sets nothing; AltGr whose made-up Left Ctrl is let go first is taken as Right Alt (on Windows); a key held before the wait began and let go during it sets nothing, even after it repeated, and pressed and let go again it is taken; a refused key let go before, or the window left with Alt down (Alt+Tab, with the release that comes with leaving), does not keep a key alone from being taken afterwards, nor is that Alt taken; Ctrl+C (egui's Copy) with Ctrl let go first, and Ctrl+V with nothing to paste (only V let go is told) with V let go first, are not Ctrl alone, nor is Ctrl+V with Ctrl let go just before V in the same frame (with Ctrl let go well before, Windows is asked whether a key is still down, which the tests leave out); Ctrl alone followed by T pressed and let go in the same frame is Ctrl alone; Shift+1 with Shift let go first (the key goes down as "!" and up as "1"), twice, is not Shift alone and does not keep Ctrl alone from being taken after it. |
+| `app::choosing_a_hotkey_does_not_do_what_the_window_does_with_it` | Ctrl+Q (Cmd+Q on macOS), also with Alt or Shift, pressed in a hotkey field is taken as the hotkey and does not close the window; Ctrl with 0, - and = does not change its zoom. |
 | `app::a_hotkey_with_super_is_not_saved_without_that_modifier` | Simulated Settings input with either Super key held before or during the wait does not save Ctrl+F9 or Ctrl+R without Super; a supported combination afterwards still works. Super pressed and released in one pass is rejected too. |
 | `app::a_key_alone_is_taken_only_for_push_to_talk` | In Settings, Right Alt, Left Ctrl or Caps Lock pressed and let go by itself is taken for push-to-talk (on Windows) and for no other hotkey, which keeps waiting for a combination. |
 | `app::hotkeys_stay_registered_while_settings_are_locked` | With Settings open the global hotkeys are let go, except while a recording or the replay buffer runs (every setting is locked then), so Stop and Pause still work. |
@@ -381,7 +406,7 @@ with *Queda poco espacio en el disco: la grabación se detendrá si se llena.* C
 alternated in both orders: 2.42-3.69 s of CPU (9 runs, mean 3.03 s) against 2.05-3.80 s (10
 runs, mean 3.04 s), peak working set 236.3-242.0 MB against 236.4-242.1 MB. The executable grew
 by 4,608 bytes. Not verified: a disk really below 5 GB, and Linux and macOS (their free space
-comes from `statvfs`).
+comes from `statvfs`, and on macOS, since, from `statfs`).
 
 2026-12-19, Windows 11, 1920x1080 at 100 %, MSI from the Release build workflow (unsigned).
 Installer pictures: installed with the full interface, every page was checked; the welcome and
@@ -1851,6 +1876,8 @@ not recording: tested by CI only, no Linux PC at hand.
 | Check | Result |
 |---|---|
 | Unit test `the_gate_lets_through_pictures_at_least_its_gap_apart` | A camera at 30 fps: all 30 a second with no gap, 10 with a 100 ms gap (preview at 5 fps), all 30 again once recording |
+| Unit test `the_best_mode_of_a_camera_is_asked_for` | Of a webcam's modes, the largest up to 1280 wide at 25 fps or more, as JPEG only if it can be decoded and is better; modes on the GPU or of no stated size are left out |
+| Unit test `nvenc_takes_rgb_only_where_the_colours_come_out_right` | NVENC gets NV12 before GStreamer 1.26, which marked a video made from RGB as RGB |
 | Unit test `without_a_recording_camera_pictures_are_needed_twice_per_preview_picture` | Half the preview's interval apart, none apart while recording or before the window says |
 | Windows tests and clippy | 204 passed (five ignored); clippy clean. Windows does not use the gap |
 | CI on Ubuntu (Rust 1.95 and stable) | Tests and clippy pass |
@@ -2174,3 +2201,51 @@ Not verified for this release: Windows 10, a 60 Hz screen and other graphics car
 screen or other display scales, Linux outside CI and the Mint virtual machine (X11 capture was
 tested there with the Flatpak of its pull request), macOS outside CI, a hand test of this build by
 the owner, and *Update now* from 0.9.12 to 0.9.13 (only possible once 0.9.13 is published).
+
+2026-12-22, Window Capture's pictures a second, Windows 11 (build 26300), the same laptop (screen
+1920×1080 at 144 Hz on the Intel UHD Graphics), release builds, 4 s self-tests with `window=` of a
+1280×720 window that draws a new picture at every refresh (144.4 a second), `main` and the change in
+turn:
+
+| Recorded at | `main`: captured / encoded, a second | With the change |
+|---|---|---|
+| 60 fps | 110 / 136 frames: 48.5 different ones a second | 244 / 202: 72 a second, one for every frame recorded |
+| 120 fps | 245 / 405: 72 a second | 477 / 396: 144 a second |
+| 30 fps | 99 / 102: 29 a second | 123 / 101: 36 a second |
+| CPU time of the whole self-test, at 60 / 120 / 30 fps | 0.45 / 0.75 / 0.45 s | 0.69 / 0.78 / 0.67 s |
+
+Not verified: other refresh rates on a real screen (75, 165, 240 Hz; computed only).
+
+2026-12-22, the slots of the frames handed to the encoder, Windows 11 (build 26300), the same
+laptop, a temporary build that counts the references to a slot's texture when it is used again,
+over a window that draws at every refresh: 5 s self-tests at 60 and at 120 fps (low latency off),
+Quick Sync: 0 of 189 and 0 of 424 slots were still held by the encoder, so 4 frames kept out of
+reuse are enough at 120 fps too. Not verified: with a game loading the graphics card, and NVIDIA
+and AMD encoders.
+
+2026-12-22, the smallest sizes H.264 encoders take, Windows 11 (build 26300), the same laptop, at
+60 fps: Windows' software encoder refuses any side of 32 pixels or less and takes 34; Quick Sync
+(Intel UHD Graphics) refuses 16×16, 300×16 and 16×300, and takes 300×30, 32×32 and larger. The
+widest Quick Sync takes is 4096 pixels: a 5120×1440 or 5120×2880 recording is encoded by the
+software encoder, at 64 and 35 fps at most on this i7-13620H (debug build).
+
+2026-12-23, release 1.0.0, Windows 11 (the release build of that branch), same PC as release 0.9.13,
+encoding on its Intel GPU (Quick Sync), portable copies of 1.0.0 and of the published 0.9.13,
+alternating:
+
+| Step | Result |
+|---|---|
+| Self-test 8 s 1080p60, 3 runs each alternating with 0.9.13 | Quick Sync, 0 lagged in every run; 0.9.13 374, 441 and 441 frames encoded, 1.0.0 440, 442 and 442 (the first run of a series gives fewer frames, as before) |
+| Self-test 6 s with pause, 720p, `replay`, `preview`, `shot` and `webcam` | 1280×720, 331 frames, 0 lagged; replay saved; 10 preview pictures of a still screen, the last 640×360; a 1920×1080 screenshot |
+| Still screen, preview on (5 fps), desktop audio and microphone off, 12 s each, 3 runs each; CPU cycles of the process, millions a second | 0.9.13 28.8 / 30.3 / 30.9, 1.0.0 29.1 / 34.4 / 29.5, the same; 76–77 MB private for both |
+| The same with desktop audio on | 0.9.13 41.7 / 45.3 / 43.2, 1.0.0 44.0 / 43.9 / 44.3, the same; 78 MB private for both (README ~80 MB) |
+| Recording 1080p60 above a window changing colour every 15 ms, 3 runs each | 0.9.13 543.7 / 517.1 / 506.5, 1.0.0 530.1 / 498.2 / 491.2, the same; private memory about 3 s after the recording stopped: 132–136 MB for 0.9.13, 134–137 MB for 1.0.0. Each run left an MP4 of 3.1 to 3.3 MB, 15.8 to 15.9 s |
+| The same with desktop audio on | 0.9.13 516.4 / 522.3 / 525.1, 1.0.0 551.8 / 531.3 / 520.8, 2.6 % more on average, less than runs of one version differ; by process time 1.0 to 1.1 % of 16 threads for 0.9.13 and 0.9 to 1.7 % for 1.0.0 (README ~1.5 %); 132–134 MB private for 0.9.13, 131–139 MB for 1.0.0. Each run left an MP4 of 3.6 to 3.7 MB with 190 kb/s stereo audio |
+| Executable | 8,604,160 bytes (0.9.13 as published: 8,480,256) |
+| Automated tests and clippy | 296 passed (six ignored) on Windows; clippy clean |
+
+Not verified for this release: Windows 10, a 60 Hz screen and other graphics cards, a second
+screen or other display scales, Linux outside CI and the Mint virtual machine (X11 capture was
+tested there with the Flatpak of a pull request shortly before), macOS outside CI, a hand test of
+this build by the owner, and *Update now* from 0.9.13 to 1.0.0 (only possible once 1.0.0 is
+published).

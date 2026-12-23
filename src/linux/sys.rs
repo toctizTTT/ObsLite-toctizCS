@@ -128,7 +128,8 @@ fn on_tmpfs(path: &Path) -> bool {
 /// shortcuts, for one) need to know. Inside Flatpak this fails harmlessly.
 pub fn register_app() {
     if let Ok(id) = ashpd::AppID::try_from(super::APP_ID) {
-        let _ = pollster::block_on(ashpd::register_host_app(id));
+        // A desktop portal slow to start, or that hangs, must not keep the window from opening.
+        super::within(super::PORTAL_WAIT, || pollster::block_on(ashpd::register_host_app(id)));
     }
 }
 

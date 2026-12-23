@@ -29,7 +29,7 @@ When not to recommend it: streaming, scenes with several sources, filters, trans
 
 ## Requirements
 
-- Windows 10 (version 2004 or later; a user reports hours of recording on 22H2 without problems) or Windows 11, 64-bit, and a GPU with a working driver. Without a hardware encoder, the Windows software encoder is used.
+- Windows 10 (version 2004 or later; a user reports hours of recording on 22H2 without problems) or Windows 11, 64-bit, and a GPU with a working driver. The N and KN editions of Windows need the Media Feature Pack to record. Without a hardware encoder, the Windows software encoder is used.
 - Linux: Flatpak and PipeWire, and a desktop with the screen-sharing portal (GNOME, KDE Plasma, most Wayland desktops) or an X11 session such as Cinnamon, MATE or Xfce on Linux Mint, where each screen is captured directly.
 - macOS: experimental and built from source only (no download, no signed app), with one Terminal command (packaging/macos/install.sh) that builds and installs it, macOS 14 or later; tested only on macOS 27 on Apple silicon. See the README's macOS section.
 

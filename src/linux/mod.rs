@@ -21,6 +21,9 @@ fn not_yet() -> String {
     tr!("todavía no disponible en Linux", "not available on Linux yet").to_owned()
 }
 
+/// How long start-up waits for an answer of the desktop portal.
+const PORTAL_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// Runs `work` on a thread of its own and waits for it `wait` at most; `None` if it takes longer
 /// (it goes on, and its answer is dropped). For portal calls made from the window: they have no
 /// time limit, and the portal may be asking the user something.

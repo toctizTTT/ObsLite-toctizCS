@@ -49,6 +49,11 @@
     <control>keyboard</control>
   </supports>
   <releases>
+    <release version="1.0.0" date="2026-12-23">
+      <description>
+        <p>The first stable release. Each audio source can be recorded on its own track, besides the mix, for editing. When the replay buffer stops by itself, because a game crashed or closed its window, what it had can still be saved. All the code was gone through part by part to look for faults. On Wayland the recording gets every new picture of the screen, a single window chosen on GNOME is recorded on its own, and recording with VA-API no longer ends in an error or in garbage. Hotkeys work again after the desktop's portal restarts, and Push-to-Talk works every time on KDE Plasma. On X11, a screen whose resolution changes goes on being recorded. In Japanese or Chinese, Obs Lite no longer closes at the start on Fedora. A microphone or webcam that fails while recording comes back in the same recording, and a recording cut short by a power cut is repaired more safely.</p>
+      </description>
+    </release>
     <release version="0.9.13" date="2026-12-19">
       <description>
         <p>On X11 desktops such as Cinnamon, MATE and Xfce on Linux Mint, which have no screen-sharing portal, the screen can now be recorded: each monitor is listed in Display Capture and read directly, with the pointer. A Help menu, an Add Source button on an empty preview, the recording's length in the window title, and the recording's size and the free disk space in the status bar while recording. Start and Stop Recording are clearly marked in red, sources have icons, a saved file shows a check mark and a Show in folder link, and links show the pointing hand.</p>

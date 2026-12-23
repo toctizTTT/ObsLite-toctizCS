@@ -243,5 +243,11 @@ fn main() {
         res.set("FileDescription", "obs-lite");
         res.set("ProductName", "obs-lite");
         res.compile().expect("embed Windows resources");
+        // Loaded when first used: Windows N and KN come without them, and Windows would not start
+        // obs-lite.exe at all there (see `Media::start`).
+        for dll in ["mfplat.dll", "mf.dll", "mfreadwrite.dll"] {
+            println!("cargo:rustc-link-arg-bins=/DELAYLOAD:{dll}");
+        }
+        println!("cargo:rustc-link-arg-bins=delayimp.lib");
     }
 }

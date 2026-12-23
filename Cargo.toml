@@ -1,6 +1,6 @@
 [package]
 name = "obs-lite"
-version = "0.9.13"
+version = "1.0.0"
 edition = "2024"
 rust-version = "1.95"
 description = "Lightweight screen recorder for Windows and Linux, with experimental macOS support"

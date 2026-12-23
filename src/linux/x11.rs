@@ -14,6 +14,8 @@ use crate::i18n::tr;
 /// A monitor: where it is on the X screen, its size in pixels and its output's name ("eDP-1").
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Monitor {
+    /// The atom of its name, which stays while the X server runs, whatever the others do.
+    pub id: u32,
     pub x: i16,
     pub y: i16,
     pub width: u16,
@@ -35,10 +37,14 @@ pub fn monitors() -> Vec<Monitor> {
     x11rb::connect(None).ok().map(|(conn, screen)| list(&conn, conn.setup().roots[screen].root)).unwrap_or_default()
 }
 
+fn unavailable() -> String {
+    tr!("esta fuente no está disponible", "this source is not available").to_owned()
+}
+
 fn list(conn: &RustConnection, root: Window) -> Vec<Monitor> {
     let screen = conn.setup().roots.iter().find(|s| s.root == root);
     // Without RandR (an old or minimal X server) the whole screen is one monitor.
-    let whole = || screen.map(|s| Monitor { x: 0, y: 0, width: s.width_in_pixels, height: s.height_in_pixels, name: String::new() });
+    let whole = || screen.map(|s| Monitor { id: 0, x: 0, y: 0, width: s.width_in_pixels, height: s.height_in_pixels, name: String::new() });
     let Some(reply) = conn.randr_get_monitors(root, true).ok().and_then(|c| c.reply().ok()) else {
         return whole().into_iter().collect();
     };
@@ -48,7 +54,7 @@ fn list(conn: &RustConnection, root: Window) -> Vec<Monitor> {
         .filter(|m| m.width > 0 && m.height > 0)
         .map(|m| {
             let name = conn.get_atom_name(m.name).ok().and_then(|c| c.reply().ok()).map(|r| String::from_utf8_lossy(&r.name).into_owned());
-            (m.primary, Monitor { x: m.x, y: m.y, width: m.width, height: m.height, name: name.unwrap_or_default() })
+            (m.primary, Monitor { id: m.name, x: m.x, y: m.y, width: m.width, height: m.height, name: name.unwrap_or_default() })
         })
         .collect();
     if monitors.is_empty() {
@@ -80,9 +86,8 @@ struct Shm {
 }
 
 impl Grabber {
-    /// For the monitor whose index in `monitors()` is `index`, with the pointer drawn in or not.
-    pub fn new(index: usize, cursor: bool) -> Result<Self, String> {
-        let unavailable = || tr!("esta fuente no está disponible", "this source is not available").to_owned();
+    /// For the monitor whose `id` this is, with the pointer drawn in or not.
+    pub fn new(id: u32, cursor: bool) -> Result<Self, String> {
         let (conn, screen) = x11rb::connect(None).map_err(|e| e.to_string())?;
         let setup = conn.setup();
         let root = &setup.roots[screen];
@@ -99,11 +104,24 @@ impl Grabber {
             return Err(tr!("los colores de esta pantalla no son compatibles", "this screen's colours are not supported").to_owned());
         }
         let root = root.root;
-        let monitor = list(&conn, root).into_iter().nth(index).ok_or_else(unavailable)?;
+        let monitor = list(&conn, root).into_iter().find(|m| m.id == id).ok_or_else(unavailable)?;
         let mut grabber = Self { conn, root, monitor, red_first, shm: None, cursor: false };
         grabber.shm = grabber.attach_shm();
         grabber.cursor = cursor && grabber.conn.xfixes_query_version(4, 0).ok().and_then(|c| c.reply().ok()).is_some();
         Ok(grabber)
+    }
+
+    /// Reads the monitor from where it is now: its resolution, or the place of the monitors, may
+    /// have changed. An error if it is not there.
+    pub fn follow(&mut self) -> Result<(), String> {
+        let now = list(&self.conn, self.root).into_iter().find(|m| m.id == self.monitor.id).ok_or_else(unavailable)?;
+        let resized = (now.width, now.height) != (self.monitor.width, self.monitor.height);
+        self.monitor = now;
+        if resized {
+            self.detach_shm();
+            self.shm = self.attach_shm();
+        }
+        Ok(())
     }
 
     pub fn size(&self) -> (u32, u32) {
@@ -170,12 +188,18 @@ impl Grabber {
     }
 }
 
-impl Drop for Grabber {
-    fn drop(&mut self) {
+impl Grabber {
+    fn detach_shm(&mut self) {
         if let Some(shm) = self.shm.take() {
             let _ = self.conn.shm_detach(shm.seg).map(|c| c.check());
             unsafe { libc::shmdt(shm.addr.cast()) };
         }
+    }
+}
+
+impl Drop for Grabber {
+    fn drop(&mut self) {
+        self.detach_shm();
     }
 }
 

@@ -33,8 +33,9 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$out/obs-lite" "$app/Contents/MacOS/obs-lite"
 sed "s/@VERSION@/$version/g" packaging/macos/Info.plist > "$app/Contents/Info.plist"
 
-# The icon, drawn by build.rs at 256 px, at every size the system asks of an .icns.
-icon=$(ls -t "$build"/build/obs-lite-*/out/icon256.png 2>/dev/null | head -n 1)
+# The icon, drawn by build.rs at 256 px, at every size the system asks of an .icns. It is in
+# build/obs-lite/<hash>/out since Rust 1.100, in build/obs-lite-<hash>/out before.
+icon=$(ls -t "$build"/build/obs-lite/*/out/icon256.png "$build"/build/obs-lite-*/out/icon256.png 2>/dev/null | head -n 1)
 if [ -n "$icon" ]; then
     set_dir=$(mktemp -d)/obs-lite.iconset
     mkdir -p "$set_dir"

@@ -6,15 +6,17 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use objc2::rc::Retained;
+use objc2::runtime::ProtocolObject;
 use objc2::AllocAnyThread;
 use objc2_app_kit::NSWorkspace;
-use objc2_core_foundation::{CFNumber, CFRetained, CFString};
+use objc2_core_foundation::{CFNumber, CFRetained, CFString, CFUUID, CGRect};
 use objc2_core_media::{CMSampleBuffer, CMTime, CMTimeFlags};
 use objc2_core_video::{
     CVPixelBuffer, CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow, CVPixelBufferGetHeight, CVPixelBufferGetWidth,
     CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress, kCVPixelFormatType_32BGRA,
 };
-use objc2_foundation::NSArray;
+use objc2_foundation::{NSActivityOptions, NSArray, NSObjectProtocol, NSProcessInfo, ns_string};
 use objc2_screen_capture_kit::{SCContentFilter, SCFrameStatus, SCStreamConfiguration, SCStreamFrameInfoStatus, SCStreamOutputType};
 
 use super::encoder::{Encoder, EncoderSettings, FrameRef, Outputs};
@@ -63,7 +65,7 @@ fn refresh_catalog() {
     }
     let spawned = thread::Builder::new().name("capture-sources".into()).spawn(|| {
         loop {
-            let listing = sck::content(true).map(|content| (sources_of(&content), audio_apps_of(&content)));
+            let listing = sck::content(true, || false).map(|content| (sources_of(&content), audio_apps_of(&content)));
             let (again, repaint) = with_catalog(|c| {
                 match listing {
                     Ok((sources, apps)) => (c.sources, c.apps, c.error) = (sources, apps, None),
@@ -141,30 +143,59 @@ fn running_application(name: &str) -> Option<u32> {
 /// Waits for a listing and hands back its displays and windows, or why there are none: for the
 /// self-test, which has no interface to keep responsive.
 pub fn list_sources_now() -> Result<Vec<Source>, String> {
-    let content = sck::content(true)?;
+    let content = sck::content(true, || false)?;
     Ok(sources_of(&content))
 }
 
 /// Displays first (the main one first, sized in pixels), then the windows on screen, without
 /// Obs Lite's own.
 fn sources_of(content: &Objc<objc2_screen_capture_kit::SCShareableContent>) -> Vec<Source> {
-    let mut out = Vec::new();
-    let main = unsafe { CGMainDisplayID() };
-    let mut displays: Vec<_> = unsafe { content.0.displays() }.iter().collect();
-    displays.sort_by_key(|d| unsafe { d.displayID() } != main);
-    for (i, d) in displays.iter().enumerate() {
+    let displays = unsafe { content.0.displays() };
+    let mut out = displays_in_order(displays.iter().map(|d| {
         let id = unsafe { d.displayID() };
-        let (w, h) = display_pixels(id).unwrap_or_else(|| unsafe { (d.width() as usize, d.height() as usize) });
-        out.push(Source {
-            id: SourceId::Monitor(id as isize),
-            label: tr!("Pantalla {} ({}×{}) {}", "Display {} ({}×{}) {}", i + 1, w, h, "").trim_end().to_string(),
-        });
-    }
+        (id, display_pixels(id).unwrap_or_else(|| unsafe { (d.width() as usize, d.height() as usize) }))
+    }));
     for (window, app, title) in windows(content) {
         // app.rs finds a saved window again by the application after the last " — ".
         out.push(Source { id: SourceId::Window(unsafe { window.windowID() } as isize), label: format!("{title} — {app}") });
     }
     out
+}
+
+/// The displays, given by their number and size: the main one first, then as macOS numbers them.
+fn displays_in_order(displays: impl Iterator<Item = (u32, (usize, usize))>) -> Vec<Source> {
+    let main = unsafe { CGMainDisplayID() };
+    let mut displays: Vec<_> = displays.collect();
+    displays.sort_by_key(|&(id, _)| (id != main, id));
+    let source = |(i, (id, (w, h))): (usize, (u32, (usize, usize)))| Source {
+        id: SourceId::Monitor(id as isize),
+        label: tr!("Pantalla {} ({}×{}) {}", "Display {} ({}×{}) {}", i + 1, w, h, "").trim_end().to_string(),
+    };
+    displays.into_iter().enumerate().map(source).collect()
+}
+
+/// The displays that can be captured now, without ScreenCaptureKit: asking it takes a moment.
+pub fn list_displays() -> Vec<Source> {
+    let mut ids = [0u32; 32];
+    let mut count = 0;
+    if unsafe { CGGetActiveDisplayList(ids.len() as u32, ids.as_mut_ptr(), &mut count) } != 0 {
+        return Vec::new();
+    }
+    let awake = ids.into_iter().take(count as usize).filter(|&id| display_connected(id as isize));
+    displays_in_order(awake.filter_map(|id| Some((id, display_pixels(id)?))))
+}
+
+/// Whether the display is connected and awake: capturing one ends when it goes to sleep too.
+pub fn display_connected(display: isize) -> bool {
+    u32::try_from(display).is_ok_and(|id| unsafe { CGDisplayIsActive(id) != 0 && CGDisplayIsAsleep(id) == 0 })
+}
+
+/// What tells the display from any other while it is connected and when it is back, when macOS may
+/// give it another number.
+pub fn display_id(display: isize) -> Option<String> {
+    let uuid = std::ptr::NonNull::new(unsafe { CGDisplayCreateUUIDFromDisplayID(u32::try_from(display).ok()?) })?;
+    let uuid: CFRetained<CFUUID> = unsafe { CFRetained::from_raw(uuid) };
+    CFUUID::new_string(None, Some(&uuid)).map(|s| s.to_string())
 }
 
 /// A display's size in pixels, as it is captured (ScreenCaptureKit gives it in points, half
@@ -211,6 +242,45 @@ pub fn window_owner(id: isize) -> Option<u32> {
     })?
 }
 
+/// Whether the window is on the screen: not minimized, hidden or on another Space.
+fn window_on_screen(id: isize) -> bool {
+    let on_screen = window_info(id, |info| {
+        let on_screen = unsafe { CFDictionaryGetValue(info, kCGWindowIsOnscreen) };
+        !on_screen.is_null() && unsafe { CFBooleanGetValue(on_screen) }
+    });
+    on_screen == Some(true)
+}
+
+/// Where a window is and its size, in points.
+fn window_bounds(id: isize) -> Option<CGRect> {
+    window_info(id, |info| {
+        let mut bounds = CGRect::default();
+        let dictionary = unsafe { CFDictionaryGetValue(info, kCGWindowBounds) };
+        (!dictionary.is_null() && unsafe { CGRectMakeWithDictionaryRepresentation(dictionary, &mut bounds) }).then_some(bounds)
+    })?
+}
+
+/// What changes with the size a source is captured at, without asking ScreenCaptureKit: its size
+/// in points, and the width in pixels and in points of its display.
+fn shape(source: SourceId) -> Option<[usize; 4]> {
+    let (display, size) = match source {
+        SourceId::Monitor(id) => {
+            let id = u32::try_from(id).ok()?;
+            (id, unsafe { CGDisplayBounds(id) }.size)
+        }
+        SourceId::Window(id) => {
+            let bounds = window_bounds(id)?;
+            let (mut display, mut count) = (0, 0);
+            // On another Space or off the screen it is on none; the size alone tells then.
+            let found = unsafe { CGGetDisplaysWithRect(bounds, 1, &mut display, &mut count) } == 0 && count > 0;
+            (if found { display } else { 0 }, bounds.size)
+        }
+    };
+    let pixels = display_pixels(display).map_or(0, |(w, _)| w);
+    let points = if pixels > 0 { unsafe { CGDisplayBounds(display) }.size.width as usize } else { 0 };
+    Some([size.width.round() as usize, size.height.round() as usize, pixels, points])
+}
+
 /// What `read` takes from the system's description of the window, if it is open.
 fn window_info<T>(id: isize, read: impl FnOnce(*const std::ffi::c_void) -> T) -> Option<T> {
     let id = u32::try_from(id).ok()?;
@@ -239,7 +309,15 @@ fn audio_apps_of(content: &Objc<objc2_screen_capture_kit::SCShareableContent>) -
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
     static kCGWindowOwnerPID: *const std::ffi::c_void;
+    static kCGWindowBounds: *const std::ffi::c_void;
+    static kCGWindowIsOnscreen: *const std::ffi::c_void;
     fn CGMainDisplayID() -> u32;
+    fn CGGetActiveDisplayList(max: u32, displays: *mut u32, count: *mut u32) -> i32;
+    fn CGGetDisplaysWithRect(rect: CGRect, max: u32, displays: *mut u32, count: *mut u32) -> i32;
+    fn CGDisplayIsActive(display: u32) -> u32;
+    fn CGDisplayIsAsleep(display: u32) -> u32;
+    fn CGDisplayBounds(display: u32) -> CGRect;
+    fn CGRectMakeWithDictionaryRepresentation(dictionary: *const std::ffi::c_void, rect: *mut CGRect) -> bool;
     fn CGWindowListCopyWindowInfo(option: u32, relative_to: u32) -> *const std::ffi::c_void;
     fn CGDisplayCopyDisplayMode(display: u32) -> *const std::ffi::c_void;
     fn CGDisplayModeGetPixelWidth(mode: *const std::ffi::c_void) -> usize;
@@ -247,11 +325,18 @@ unsafe extern "C" {
     fn CGDisplayModeRelease(mode: *const std::ffi::c_void);
 }
 
+// Part of ColorSync, which is in there on every version of macOS.
+#[link(name = "ApplicationServices", kind = "framework")]
+unsafe extern "C" {
+    fn CGDisplayCreateUUIDFromDisplayID(display: u32) -> *mut CFUUID;
+}
+
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
     fn CFArrayGetCount(array: *const std::ffi::c_void) -> isize;
     fn CFArrayGetValueAtIndex(array: *const std::ffi::c_void, index: isize) -> *const std::ffi::c_void;
     fn CFDictionaryGetValue(dictionary: *const std::ffi::c_void, key: *const std::ffi::c_void) -> *const std::ffi::c_void;
+    fn CFBooleanGetValue(boolean: *const std::ffi::c_void) -> bool;
     fn CFNumberGetValue(number: *const std::ffi::c_void, kind: isize, value: *mut std::ffi::c_void) -> bool;
     fn CFRelease(object: *const std::ffi::c_void);
 }
@@ -304,7 +389,12 @@ pub struct Shared {
     /// The size the recording was set up for, known once the encoder exists.
     pub recorded_area: Mutex<Option<Size>>,
     last_frame: Mutex<Option<Frame>>,
+    /// No preview picture was made of the newest frame: made later, as a still source sends no
+    /// other one.
+    preview_behind: AtomicBool,
     finished: AtomicBool,
+    /// It ended because the user stopped it in macOS' own menu.
+    by_user: AtomicBool,
     error: Mutex<Option<String>>,
     repaint: Option<eframe::egui::Context>,
 }
@@ -323,7 +413,9 @@ impl Shared {
             sizes: Mutex::new(None),
             recorded_area: Mutex::new(None),
             last_frame: Mutex::new(None),
+            preview_behind: AtomicBool::new(false),
             finished: AtomicBool::new(false),
+            by_user: AtomicBool::new(false),
             error: Mutex::new(None),
             repaint,
         }
@@ -359,10 +451,6 @@ impl Handler {
         }
         shared.frames.fetch_add(1, Ordering::Relaxed);
         *shared.last_frame.lock().unwrap() = Some(Frame(unsafe { CFRetained::retain(frame.into()) }));
-        let preview = self.preview_due(size);
-        if self.record.is_none() && preview.is_none() {
-            return Ok(());
-        }
         if self.record.is_some() {
             self.ensure_encoder(size)?;
             // Handed over in GPU memory, not read here.
@@ -370,14 +458,28 @@ impl Handler {
                 enc.push_frame(frame);
             }
         }
-        // Only the preview reads the pixels, and only when one is due.
-        if let Some((pw, ph)) = preview {
-            with_rows(frame, |rows| {
-                let rgba = downscale(rows.data, (size.0 as usize, size.1 as usize), rows.stride, (pw as usize, ph as usize));
-                show_preview(&shared, (pw, ph), rgba);
-            });
-        }
+        self.preview(frame);
         Ok(())
+    }
+
+    /// Makes a preview picture of the newest frame, if one is due. Only this reads the pixels.
+    fn preview(&mut self, frame: &CVPixelBuffer) {
+        let size = frame_size(frame);
+        let due = self.preview_due(size);
+        self.shared.preview_behind.store(due.is_none(), Ordering::Relaxed);
+        let Some((pw, ph)) = due else { return };
+        with_rows(frame, |rows| {
+            let rgba = downscale(rows.data, (size.0 as usize, size.1 as usize), rows.stride, (pw as usize, ph as usize));
+            show_preview(&self.shared, (pw, ph), rgba);
+        });
+    }
+
+    /// The preview picture of the newest frame, once it is due, if it came while none was.
+    fn catch_up(&mut self) {
+        let last = self.shared.last_frame.lock().unwrap().as_ref().map(|f| f.0.clone());
+        if let Some(frame) = last {
+            self.preview(&frame);
+        }
     }
 
     /// Makes the encoder, if there is none yet, for `size` frames.
@@ -476,6 +578,11 @@ impl Session {
         self.shared.finished.load(Ordering::Acquire)
     }
 
+    /// Whether the user stopped it in macOS' own menu.
+    pub fn stopped_by_user(&self) -> bool {
+        self.shared.by_user.load(Ordering::Relaxed)
+    }
+
     /// Size of the source, once a frame has arrived.
     pub fn source_size(&self) -> Option<(u32, u32)> {
         self.shared.last_frame.lock().unwrap().as_ref().map(|f| frame_size(&f.0))
@@ -518,8 +625,9 @@ impl Drop for Session {
 }
 
 /// What a source is captured as: its filter and its size in pixels.
-fn filter_for(source: SourceId) -> Result<(Objc<SCContentFilter>, Size), String> {
-    let content = sck::content(true)?;
+fn filter_for(source: SourceId, stop: &AtomicBool) -> Result<(Objc<SCContentFilter>, Size), String> {
+    // Also windows on another Space, as a full-screen one is when Obs Lite is looked at.
+    let content = sck::content(false, || stop.load(Ordering::Acquire))?;
     let gone = || tr!("la fuente ya no está disponible", "the source is no longer available").to_owned();
     let filter = match source {
         SourceId::Monitor(id) => {
@@ -543,7 +651,15 @@ fn filter_for(source: SourceId) -> Result<(Objc<SCContentFilter>, Size), String>
 
 /// Captures until asked to stop or the stream stops by itself.
 fn run(opts: SessionOptions, shared: &Arc<Shared>, stop: &AtomicBool) -> Result<(), String> {
-    let (filter, size) = filter_for(opts.source)?;
+    // Kept from sleeping, which would end the capture, until this returns.
+    let _awake = opts.record.is_some().then(Awake::new);
+    let mut configured = shape(opts.source);
+    let (filter, size) = filter_for(opts.source, stop)?;
+    // Stopped while macOS was asked.
+    if stop.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    let recording = opts.record.is_some();
     let fps = opts.fps.max(1);
     let config = unsafe { SCStreamConfiguration::new() };
     unsafe {
@@ -584,14 +700,77 @@ fn run(opts: SessionOptions, shared: &Arc<Shared>, stop: &AtomicBool) -> Result<
     let on_stop = {
         let shared = shared.clone();
         // A closed window is the source going away, not a failure.
-        move |why: String, _| shared.finish(window.is_none_or(window_open).then_some(why))
+        move |why: String, by_user: bool| {
+            shared.by_user.store(by_user, Ordering::Relaxed);
+            shared.finish(window.is_none_or(window_open).then_some(why));
+        }
     };
-    let stream = sck::Stream::start(&filter.0, &config, &[SCStreamOutputType::Screen], on_sample, on_stop)?;
+    let stream = sck::Stream::start(&filter.0, &config, &[SCStreamOutputType::Screen], on_sample, on_stop, || !stop.load(Ordering::Acquire))?;
+    let started = Instant::now();
+    let mut looked = Instant::now();
+    let (mut seen, mut frames, mut missed) = (configured, 0, 0);
     while !stop.load(Ordering::Acquire) && !shared.finished.load(Ordering::Acquire) {
         thread::sleep(Duration::from_millis(50));
+        if opts.preview_fps > 0 && shared.preview_behind.load(Ordering::Relaxed) && !shared.preview_hidden.load(Ordering::Relaxed) {
+            handler.lock().unwrap().catch_up();
+        }
+        if looked.elapsed() < Duration::from_secs(1) {
+            continue;
+        }
+        looked = Instant::now();
+        // macOS does not always say that the window was closed: it only sends no more frames, and a
+        // recording went on with the last one.
+        if let Some(window) = window {
+            let count = shared.frames.load(Ordering::Relaxed);
+            missed = if count == frames && !window_open(window) { missed + 1 } else { 0 };
+            frames = count;
+            if missed == 2 {
+                shared.finish(None);
+            }
+            // macOS sends nothing of a window out of sight, and the recording never began. One on
+            // another Space does send its frames.
+            if recording && count == 0 && started.elapsed() > Duration::from_secs(2) && !window_on_screen(window) {
+                return Err(tr!("La ventana está minimizada u oculta: muéstrala para grabarla", "The window is minimized or hidden: show it to record it").to_owned());
+            }
+        }
+        // Frames keep the size asked for when the source gets another one: a region drawn on the
+        // preview would be another part of it in the recording, which starts at the real size. A
+        // recording keeps its own.
+        if !recording {
+            let now = shape(opts.source);
+            // Once it no longer changes: not at each step of a window being resized.
+            if now.is_some() && now == seen && now != configured {
+                configured = now;
+                if let Ok((_, size)) = filter_for(opts.source, stop) {
+                    unsafe {
+                        config.setWidth(size.0 as usize);
+                        config.setHeight(size.1 as usize);
+                    }
+                    let _ = stream.update(&config, || stop.load(Ordering::Acquire));
+                }
+            }
+            seen = now;
+        }
     }
     drop(stream);
     Ok(())
+}
+
+/// Keeps the display, and Obs Lite with its window hidden, from being put to sleep while it lives:
+/// macOS does so when nobody touches the Mac, and a display asleep is not captured.
+struct Awake(Retained<ProtocolObject<dyn NSObjectProtocol>>);
+
+impl Awake {
+    fn new() -> Self {
+        let options = NSActivityOptions::UserInitiated | NSActivityOptions::IdleDisplaySleepDisabled;
+        Self(NSProcessInfo::processInfo().beginActivityWithOptions_reason(options, ns_string!("Recording the screen")))
+    }
+}
+
+impl Drop for Awake {
+    fn drop(&mut self) {
+        unsafe { NSProcessInfo::processInfo().endActivity(&self.0) };
+    }
 }
 
 #[cfg(test)]
@@ -616,9 +795,49 @@ mod tests {
     }
 
     #[test]
+    fn a_display_is_told_by_its_own_name() {
+        let displays = list_displays();
+        for display in &displays {
+            let SourceId::Monitor(id) = display.id else { panic!("{display:?}") };
+            assert!(display_connected(id) && display_id(id).is_some_and(|id| !id.is_empty()), "{display:?}");
+            assert_eq!(displays.iter().filter(|d| matches!(d.id, SourceId::Monitor(d) if display_id(d) == display_id(id))).count(), 1);
+            assert_eq!(shape(display.id), shape(display.id));
+            assert!(shape(display.id).is_some_and(|s| s.iter().all(|&n| n > 0)), "{:?}", shape(display.id));
+        }
+        assert!(!display_connected(-1) && !display_connected(0x7fff_fff0));
+    }
+
+    #[test]
+    fn the_size_of_a_window_is_read() {
+        assert_eq!(shape(SourceId::Window(-1)), None);
+        if let Some(window) = (1..5000).find(|&id| window_open(id)) {
+            assert!(shape(SourceId::Window(window)).is_some(), "window {window}");
+        }
+    }
+
+    #[test]
+    fn a_frame_that_came_while_the_preview_was_hidden_is_shown_after() {
+        let shared = Arc::new(Shared::new(None));
+        let mut handler = Handler { shared: shared.clone(), record: None, fps: 30, preview_interval: Some(Duration::from_millis(200)), next_preview: None };
+        shared.preview_hidden.store(true, Ordering::Relaxed);
+        let frame = super::super::encoder::tests::picture((64, 48)).0;
+        handler.on_frame(&frame).unwrap();
+        assert!(shared.preview_behind.load(Ordering::Relaxed) && shared.preview.lock().unwrap().is_none());
+        shared.preview_hidden.store(false, Ordering::Relaxed);
+        handler.catch_up();
+        assert!(!shared.preview_behind.load(Ordering::Relaxed) && shared.preview.lock().unwrap().is_some());
+    }
+
+    #[test]
+    fn recording_keeps_the_display_awake_and_lets_it_sleep_again() {
+        drop(Awake::new());
+    }
+
+    #[test]
     fn a_window_that_does_not_exist_is_not_open() {
         assert!(!window_open(0));
         assert!(!window_open(-1));
         assert!(!window_open(u32::MAX as isize));
+        assert!(!window_on_screen(-1));
     }
 }

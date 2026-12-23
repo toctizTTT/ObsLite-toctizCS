@@ -1,7 +1,7 @@
 #!/usr/bin/perl
 # Writes the website into OUT_DIR: one page per language from index.html and i18n/<code>.json,
 # plus sitemap.xml and llms.txt. Called by build.sh, which passes the release's data in the
-# environment (VERSION, DATE, MSI_MB, ZIP_MB, FLATPAK_MB, MSI_SHA, ZIP_SHA, FLATPAK_SHA, STARS).
+# environment (VERSION, DATE, CHANGED, MSI_MB, ZIP_MB, FLATPAK_MB, MSI_SHA, ZIP_SHA, FLATPAK_SHA, STARS).
 #
 # In index.html: {{t:key}} is the text as HTML, {{a:key}} the text for an attribute, {{j:key}} the
 # text as a JavaScript/JSON string, {{N:1.5}} a number with the language's decimal separator.
@@ -16,7 +16,7 @@ use File::Path qw(make_path);
 my $out = shift or die "usage: build.pl OUT_DIR\n";
 my $src = dirname(__FILE__);
 my $site = 'https://25dark25.github.io/ObsLite/';
-my %env = map { $_ => ($ENV{$_} // die "missing $_\n") } qw(VERSION DATE MSI_MB ZIP_MB FLATPAK_MB MSI_SHA ZIP_SHA FLATPAK_SHA STARS);
+my %env = map { $_ => ($ENV{$_} // die "missing $_\n") } qw(VERSION DATE CHANGED MSI_MB ZIP_MB FLATPAK_MB MSI_SHA ZIP_SHA FLATPAK_SHA STARS);
 
 # Code, folder, hreflang, Open Graph locale, short label for the menu.
 my @langs = (
@@ -106,8 +106,10 @@ for my $l (@langs) {
         $auto = <<"JS";
 <script>
 // Opens the page in the language the visitor chose before, or else in the first of the
-// browser's languages the site has; English, this page, stays.
+// browser's languages the site has; English, this page, stays. A visitor who comes from another
+// language's page chose English there (also in a new tab, or with storage blocked).
 (function () {
+  if (document.referrer.indexOf(location.origin + "/ObsLite/") === 0) return;
   var pages = $pages, chosen = null;
   try { chosen = localStorage.getItem("obslite-lang"); } catch (e) {}
   var langs = chosen ? [chosen] : (navigator.languages || [navigator.language || ""]);
@@ -152,10 +154,8 @@ JS
     spew("$out/${dir}index.html", $page);
 
     my $alternates = join '', map { qq(\n    <xhtml:link rel="alternate" hreflang="$_->[2]" href="$site$_->[1]"/>) } @langs;
-    push @sitemap, qq(  <url>\n    <loc>$site$dir</loc>\n    <lastmod>@{[ build_date() ]}</lastmod>$alternates\n    <xhtml:link rel="alternate" hreflang="x-default" href="$site"/>\n  </url>\n);
+    push @sitemap, qq(  <url>\n    <loc>$site$dir</loc>\n    <lastmod>$env{CHANGED}</lastmod>$alternates\n    <xhtml:link rel="alternate" hreflang="x-default" href="$site"/>\n  </url>\n);
 }
-
-sub build_date { my @t = gmtime; sprintf '%04d-%02d-%02d', $t[5] + 1900, $t[4] + 1, $t[3] }
 
 spew("$out/sitemap.xml", qq(<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">\n) . join('', @sitemap) . "</urlset>\n");
 

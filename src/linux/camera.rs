@@ -33,6 +33,11 @@ fn open() -> Result<Option<OwnedFd>, String> {
     .map_err(access_error)
 }
 
+/// Another connection to the cameras, once the user has given access.
+fn connect() -> Result<OwnedFd, String> {
+    pollster::block_on(async { Camera::new().await?.open_pipe_wire_remote(Default::default()).await }).map_err(access_error)
+}
+
 /// What to tell the user when the portal gives no access. It answers "cancelled" both when
 /// the user denies access and when the desktop refuses to ask (GNOME only lets the focused
 /// app ask, so a camera started while another dialog is open gets no answer).
@@ -54,6 +59,14 @@ fn present() -> bool {
 
 /// Cameras on a portal connection, identified by their PipeWire node name.
 fn devices_on(fd: &OwnedFd) -> Vec<CameraDevice> {
+    listed(fd).into_iter().map(|(camera, _)| camera).collect()
+}
+
+/// The cameras on a portal connection, with what each can send.
+fn listed(fd: &OwnedFd) -> Vec<(CameraDevice, Option<gst::Caps>)> {
+    // Asked from the window and by the camera's thread, and there is one provider.
+    static LISTING: Mutex<()> = Mutex::new(());
+    let _listing = LISTING.lock().unwrap_or_else(|e| e.into_inner());
     let Some(provider) = gst::DeviceProviderFactory::by_name("pipewiredeviceprovider") else { return Vec::new() };
     if closed(fd) {
         return Vec::new();
@@ -69,11 +82,11 @@ fn devices_on(fd: &OwnedFd) -> Vec<CameraDevice> {
     provider.stop();
     provider.set_property("fd", -1i32);
     // The provider may report a camera more than once.
-    let mut cameras: Vec<CameraDevice> = Vec::new();
+    let mut cameras: Vec<(CameraDevice, Option<gst::Caps>)> = Vec::new();
     for device in devices.iter().filter(|d| d.has_classes("Video/Source")) {
         let Some(node) = device.properties().and_then(|p| p.get::<String>("node.name").ok()) else { continue };
-        if !cameras.iter().any(|c| c.id == node) {
-            cameras.push(CameraDevice { id: node, name: device.display_name().to_string() });
+        if !cameras.iter().any(|(c, _)| c.id == node) {
+            cameras.push((CameraDevice { id: node, name: device.display_name().to_string() }, device.caps()));
         }
     }
     cameras
@@ -116,6 +129,45 @@ fn list_now() -> Vec<CameraDevice> {
 /// Opening asks the user, through the camera portal, for access (once per run).
 pub const OPENING_ASKS_USER: bool = true;
 
+/// The best mode of those in `caps`, as on Windows: what to ask the camera for. Pictures sent as
+/// JPEG count if they `can_decode`; webcams that send large ones otherwise are often slow, or do
+/// not at all.
+fn best_caps(caps: &gst::Caps, can_decode: bool) -> Option<gst::Caps> {
+    let mut modes = Vec::new();
+    // Of two equal ones the first is taken: the one with nothing to decode.
+    for kind in ["video/x-raw", "image/jpeg"] {
+        if kind == "image/jpeg" && !can_decode {
+            continue;
+        }
+        for (mode, features) in caps.iter_with_features().filter(|(s, _)| s.name() == kind) {
+            // Those on the GPU are for programs that ask for them.
+            if !features.is_any() && !features.is_equal(gst::CapsFeatures::new_empty().as_ref()) && !features.contains(gst::CAPS_FEATURE_MEMORY_SYSTEM_MEMORY) {
+                continue;
+            }
+            let (Ok(width), Ok(height)) = (mode.get::<i32>("width"), mode.get::<i32>("height")) else { continue };
+            let rate = fastest(mode);
+            let mut caps = gst::Caps::builder(kind).field("width", width).field("height", height);
+            if let Some(rate) = rate {
+                caps = caps.field("framerate", rate);
+            }
+            // One that states no rate is taken to be a normal one.
+            let fps = rate.map_or(30.0, |r| f64::from(r.numer()) / f64::from(r.denom()));
+            modes.push(((width.max(0) as u32, height.max(0) as u32, fps), caps.build()));
+        }
+    }
+    let best = crate::camera::best_mode(modes.iter().map(|(mode, _)| *mode))?;
+    Some(modes.swap_remove(best).1)
+}
+
+/// The most pictures per second a mode states: one rate or a list of them.
+fn fastest(mode: &gst::StructureRef) -> Option<gst::Fraction> {
+    if let Ok(rate) = mode.get::<gst::Fraction>("framerate") {
+        return Some(rate).filter(|r| r.numer() > 0);
+    }
+    let rates = mode.get::<gst::List>("framerate").ok()?;
+    rates.iter().filter_map(|r| r.get::<gst::Fraction>().ok()).filter(|r| r.numer() > 0).max()
+}
+
 /// Captures from `device` (the default camera if empty) until asked to stop, handing every
 /// picture to `shared`.
 pub fn capture(device: &str, shared: &CameraShared, repaint: Option<&eframe::egui::Context>) -> Result<(), String> {
@@ -128,8 +180,38 @@ pub fn capture(device: &str, shared: &CameraShared, repaint: Option<&eframe::egu
     if shared.stopped() {
         return Ok(());
     }
+    let cameras = super::within(Duration::from_secs(2), move || listed(&fd)).unwrap_or_default();
+    let camera = cameras.iter().find(|(c, _)| device.is_empty() || c.id == device);
+    let can_decode = gst::ElementFactory::find("jpegdec").is_some();
+    if let Some(mode) = camera.and_then(|(_, caps)| best_caps(caps.as_ref()?, can_decode)) {
+        // Listing used that connection up.
+        let fd = connect()?;
+        let mut came = false;
+        let result = play(&fd, device, Some(&mode), shared, repaint, &mut came);
+        if came || result.is_ok() {
+            return result;
+        }
+    }
+    // Whatever it sends first, where its best mode is not known or did not start.
+    let fd = connect()?;
+    play(&fd, device, None, shared, repaint, &mut false)
+}
+
+/// Captures in `mode` from a connection of its own, saying whether a picture `came`.
+fn play(
+    fd: &OwnedFd,
+    device: &str,
+    mode: Option<&gst::Caps>,
+    shared: &CameraShared,
+    repaint: Option<&eframe::egui::Context>,
+    came: &mut bool,
+) -> Result<(), String> {
+    let mode = mode.map_or(String::new(), |mode| {
+        let jpeg = mode.structure(0).is_some_and(|s| s.name() == "image/jpeg");
+        format!("! {mode} {}", if jpeg { "! jpegdec" } else { "" })
+    });
     let pipeline = gst::parse::launch(&format!(
-        "pipewiresrc name=src fd={fd} ! videoconvert name=convert ! video/x-raw,format=BGRA ! appsink name=sink max-buffers=1 drop=true sync=false",
+        "pipewiresrc name=src fd={fd} {mode} ! videoconvert ! video/x-raw,format=BGRA ! appsink name=sink max-buffers=1 drop=true sync=false",
         fd = fd.as_raw_fd()
     ))
     .map_err(|e| e.to_string())?
@@ -138,13 +220,16 @@ pub fn capture(device: &str, shared: &CameraShared, repaint: Option<&eframe::egu
     if let Some(src) = pipeline.by_name("src") {
         if !device.is_empty() {
             src.set_property("target-object", device);
+            // With it unplugged, PipeWire would hand over another camera: the built-in one was
+            // turned on, and recorded in its place.
+            src.set_property("stream-properties", gst::Structure::builder("props").field("node.dont-fallback", "true").build());
         }
         end_on_disconnect(&src);
     }
     let sink = pipeline.by_name("sink").and_then(|e| e.downcast::<gst_app::AppSink>().ok()).ok_or("no sink")?;
-    // Pictures not needed are dropped before they are converted, not after.
+    // Pictures not needed are dropped before they are decoded and converted, not after.
     let gate = Arc::new(Gate::default());
-    if let Some(pad) = pipeline.by_name("convert").and_then(|c| c.static_pad("sink")) {
+    if let Some(pad) = pipeline.by_name("src").and_then(|src| src.static_pad("src")) {
         let gate = gate.clone();
         pad.add_probe(gst::PadProbeType::BUFFER, move |_, _| {
             if gate.pass(Instant::now()) { gst::PadProbeReturn::Ok } else { gst::PadProbeReturn::Drop }
@@ -164,6 +249,7 @@ pub fn capture(device: &str, shared: &CameraShared, repaint: Option<&eframe::egu
         }
         let Some(sample) = sink.try_pull_sample(gst::ClockTime::from_mseconds(100)) else { continue };
         if let Some(frame) = to_frame(&sample) {
+            *came = true;
             shared.deliver(frame, repaint);
         }
     }
@@ -172,20 +258,20 @@ pub fn capture(device: &str, shared: &CameraShared, repaint: Option<&eframe::egu
     result
 }
 
-/// Lets through only camera pictures at least `gap` apart (all of them while it is zero).
+/// Lets through only pictures at least `gap` apart (all of them while it is zero).
 #[derive(Default)]
-struct Gate {
+pub(super) struct Gate {
     gap_ns: AtomicU64,
     last: Mutex<Option<Instant>>,
 }
 
 impl Gate {
-    fn set_gap(&self, gap: Duration) {
+    pub(super) fn set_gap(&self, gap: Duration) {
         self.gap_ns.store(u64::try_from(gap.as_nanos()).unwrap_or(u64::MAX), Ordering::Relaxed);
     }
 
     /// Whether a picture that came `now` goes on.
-    fn pass(&self, now: Instant) -> bool {
+    pub(super) fn pass(&self, now: Instant) -> bool {
         let gap = Duration::from_nanos(self.gap_ns.load(Ordering::Relaxed));
         let mut last = self.last.lock().unwrap();
         if last.is_some_and(|last| now.saturating_duration_since(last) < gap) {
@@ -246,6 +332,31 @@ mod tests {
         assert!((7..=10).contains(&some), "{some} a second with a 100 ms gap");
         gate.set_gap(Duration::ZERO);
         assert_eq!(passed(&gate, 60), 30, "recording: all of them again");
+    }
+
+    #[test]
+    fn the_best_mode_of_a_camera_is_asked_for() {
+        use std::str::FromStr;
+        gst::init().unwrap();
+        // A common webcam: large pictures only slowly, or as JPEG.
+        let webcam = gst::Caps::from_str(
+            "video/x-raw,format=YUY2,width=640,height=480,framerate={(fraction)15/1,(fraction)30/1}; \
+             video/x-raw,format=YUY2,width=1280,height=720,framerate=10/1; \
+             image/jpeg,width=640,height=480,framerate=30/1; \
+             image/jpeg,width=1920,height=1080,framerate=30/1; \
+             image/jpeg,width=1280,height=720,framerate={(fraction)30/1,(fraction)15/1}",
+        )
+        .unwrap();
+        let caps = |s: &str| Some(gst::Caps::from_str(s).unwrap());
+        assert_eq!(best_caps(&webcam, true), caps("image/jpeg,width=1280,height=720,framerate=30/1"));
+        assert_eq!(best_caps(&webcam, false), caps("video/x-raw,width=640,height=480,framerate=30/1"));
+        // The same as raw pictures and as JPEG: nothing to decode.
+        let both = gst::Caps::from_str("image/jpeg,width=640,height=480,framerate=30/1; video/x-raw,width=640,height=480,framerate=30/1").unwrap();
+        assert_eq!(best_caps(&both, true), caps("video/x-raw,width=640,height=480,framerate=30/1"));
+        // No rate stated; on the GPU; nothing of a known size.
+        let some = gst::Caps::from_str("video/x-raw(memory:DMABuf),width=1280,height=720,framerate=30/1; video/x-raw,width=640,height=360").unwrap();
+        assert_eq!(best_caps(&some, true), caps("video/x-raw,width=640,height=360"));
+        assert_eq!(best_caps(&gst::Caps::from_str("video/x-raw,width=[1,4096],height=[1,4096]; video/x-h264").unwrap(), true), None);
     }
 
     #[test]

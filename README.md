@@ -1,8 +1,8 @@
 # Obs Lite — Custom Edition (`toctizTTT`)
 
 > **Bản custom bởi / Customized by:** [toctizTTT](https://github.com/toctizTTT)
-> **Nguồn gốc / Upstream:** Dựa trên [25Dark25/ObsLite](https://github.com/25Dark25/ObsLite) (MIT License) — toàn bộ bản quyền phần mềm gốc thuộc về tác giả upstream.
-> **Tải bản Windows 10/11 (x64) / Download:** [Releases (`v0.9.19-custom`)](https://github.com/toctizTTT/ObsLite-toctizCS/releases/latest) · Chỉ 1 file `.exe` (~9 MB), chạy ngay không cần cài thêm thư viện ngoài.
+> **Nguồn gốc / Upstream:** Dựa trên [25Dark25/ObsLite (`v1.0.0`)](https://github.com/25Dark25/ObsLite) (MIT License) — toàn bộ bản quyền phần mềm gốc thuộc về tác giả upstream.
+> **Tải bản Windows 10/11 (x64) / Download:** [Releases (`v1.0.0-custom`)](https://github.com/toctizTTT/ObsLite-toctizCS/releases/latest) · Chỉ 1 file `.exe` (~9 MB), chạy ngay không cần cài thêm thư viện ngoài. Đã tắt thông báo tự cập nhật bản gốc để tránh ghi đè mất các tính năng custom.
 
 <details open>
 <summary><b>🇻🇳 Tiếng Việt — Bản tối ưu nhẹ máy & các tính năng custom thêm</b></summary>
@@ -23,7 +23,8 @@ Bản này được **tối ưu lại để chạy nhẹ CPU/RAM/GPU nhất khi 
    - Tùy chọn **tự bật Replay Buffer ngay khi mở app** (tự thử lại tối đa 3 lần nếu âm thanh/màn hình lúc mới khởi động máy chưa sẵn sàng).
    - *Ví dụ:* Mở máy lên, app tự chạy ngầm dưới góc phải và bật sẵn Replay Buffer. Bạn chỉ việc vào game chơi luôn, không cần mở OBS lên chỉnh tay mỗi lần.
 
-2. **Instant Replay tùy biến sâu & Pop-up báo lưu không văng game**
+2. **Instant Replay tùy biến sâu, 5 Profile cấu hình sẵn & Pop-up báo lưu không văng game**
+   - **5 Profile cấu hình sẵn theo máy:** Chọn 1 chạm ngay trong tab `Replay Buffer` cho **Máy yếu (`540p30`)**, **TB yếu (`720p45`, mốc `i5-7200U + HD 620`)**, **Trung bình (`1080p60`)**, **Cận mạnh (`1080p60 HQ`)** và **Mạnh (`1440p60`)** — giữ nguyên thư mục lưu & phím tắt của bạn.
    - Chỉnh thời gian lưu từ **10 giây đến 15 phút**, có **giới hạn RAM tối đa** kèm số RAM ước tính để máy 8 GB không bị tràn bộ nhớ.
    - Chọn **thư mục lưu riêng**, tự đặt **tiền tố tên file** (ví dụ `Replay_`), tính năng **Quick-Save** (chỉ cắt lấy *N giây cuối* khi nhấn phím tắt) và tự chặn lưu nếu ổ cứng sắp đầy.
    - **Pop-up thông báo riêng:** Hiện ô vuông cạnh sắc nét ở góc màn hình (chọn được 4 góc, độ trễ tự tắt, bật nền mờ nhẹ hoặc nền đục, logo OBS Lite + `now`), **không cướp chuột hay bàn phím** khi đang chơi game.
@@ -66,7 +67,8 @@ This custom build is **re-optimized to keep CPU, RAM, and GPU overhead minimal w
    - **Auto-start Replay Buffer:** Automatically turns on Replay Buffer at startup (with 3 gentle retries if audio/display isn't ready right after boot).
    - *Example:* Turn on your PC and launch straight into a game — Obs Lite is already quietly waiting in the tray with Replay Buffer armed.
 
-2. **Flexible Instant Replay & Game-Safe Pop-up Notification**
+2. **Flexible Instant Replay, 5 Hardware Profiles & Game-Safe Pop-up Notification**
+   - **5 Built-in Hardware Profiles:** One-click presets in `Replay Buffer` settings for **Low-end (`540p30`)**, **Lower-Mid (`720p45`, `i5-7200U + HD 620` baseline)**, **Mid-Range (`1080p60`)**, **Near High (`1080p60 HQ`)**, and **High-End (`1440p60`)** — keeps your folders and hotkeys intact.
    - Set buffer length from **10 seconds to 15 minutes**, plus a **Max RAM limit** with live RAM estimate (great for 8 GB systems).
    - Custom **Replay folder**, **filename prefix** (e.g. `Replay_`), **Quick-Save** (save only the last *N seconds* on hotkey), and **Low-Disk Guard**.
    - **Sharp-corner Pop-up Toast:** Clean corner notification (4 corners, adjustable duration, toggleable soft blur or solid dark background, OBS Lite badge + `now`) that **never steals mouse/keyboard focus** in full-screen games (red border if saving fails).
@@ -121,9 +123,9 @@ follows OBS Studio, so OBS users find everything where they expect it.
 [Security](#security) ·
 [License](#license)
 
-![Obs Lite recording: the preview, the Sources, Audio Mixer and Controls docks, and the timer](docs/images/main-window.png)
+<img src="docs/images/main-window.png" alt="Obs Lite recording: the preview, the Sources, Audio Mixer and Controls docks, and the timer" width="838">
 
-![Start Recording, a few seconds of recording, Stop Recording and the saved file](docs/images/record.gif)
+<img src="docs/images/record.webp" alt="Start Recording, a few seconds of recording, Stop Recording and the saved file" width="838">
 
 | Windows | Idle (preview + audio) | Recording 1080p60 + audio |
 |---|---|---|
@@ -198,7 +200,7 @@ and the files each puts on disk (for OBS Studio, its portable zip unpacked).
 
 </details>
 
-> **Status: early (0.9.13).** Obs Lite has been tested on Windows on a single machine
+> **Status: stable (1.0.0).** Obs Lite has been tested on Windows on a single machine
 > (Windows 11, laptop with Intel and NVIDIA GPUs) and, on Linux, in virtual machines (Ubuntu
 > 26.04, GNOME; Linux Mint 22.3, Cinnamon) and on a laptop (Pop!_OS 24.04, COSMIC, Intel and
 > NVIDIA GPUs); see [docs/TESTING.md](docs/TESTING.md) for what was and was not verified. It
@@ -211,7 +213,8 @@ and the files each puts on disk (for OBS Studio, its portable zip unpacked).
 - Windows 10 version 2004 or later, or Windows 11. A user reports hours of recording on Windows 10
   22H2 without problems. There, Window Capture shows a yellow border around the captured window on
   screen (not in the recording), which apps can't remove; not while the window fills its screen (a
-  game in full screen), nor with Display Capture.
+  game in full screen), nor with Display Capture. The N and KN editions of Windows need the Media
+  Feature Pack to record (Settings › Optional features).
 - A GPU with a working driver (NVIDIA, Intel or AMD). Its hardware H.264 encoder is used; without
   one, the Windows software encoder takes over (more CPU). Tested: Intel Quick Sync, and the
   software encoder.
@@ -331,7 +334,7 @@ Same layout as OBS Studio and its dark *Yami* palette, with OBS's wording
   optional second combination. Defaults: `Ctrl+Alt+R` and `Ctrl+Alt+P`.
 - **Hidden from capture**: like OBS's option, the Obs Lite window never appears in recordings or
   in its own preview.
-- **System tray icon**, with an option to minimize to the tray.
+- **System tray icon**, with an option (Windows) to minimize to the tray.
 - **Interface in English, Spanish, German, French, Italian, Polish, Brazilian Portuguese, Russian,
   Japanese and Chinese** (Simplified and Traditional). Brazilian Portuguese was translated by a
   user; all the others but English and Spanish are machine translations, so corrections are
@@ -375,8 +378,8 @@ The same interface and recordings, with what Linux desktops allow:
 - **Encoding** with GStreamer: VA-API (Intel/AMD) or NVENC if the GPU has them, otherwise x264.
   With VA-API the desktop's frames go to the encoder without leaving the GPU, the region and the
   webcam included.
-- **Not on Linux**: application audio, hiding Obs Lite from capture (Wayland cannot keep a window
-  out of a capture) and the update notice. So a capture of the whole screen shows Obs Lite, with
+- **Not on Linux**: application audio, minimizing to the tray, hiding Obs Lite from capture
+  (Wayland cannot keep a window out of a capture) and the update notice. So a capture of the whole screen shows Obs Lite, with
   its preview inside itself; capture a window instead, or minimize Obs Lite while recording.
 - **Privacy**: the Flatpak has no network access. It can use the display, the GPU, the sound
   server (desktop audio and the microphone; there is no portal for desktop audio) and the *Videos*
@@ -417,7 +420,7 @@ repaired after a crash.
   versions.
 - **Permissions**: the first capture asks for *Screen Recording* (*System Settings › Privacy &
   Security*); macOS then wants Obs Lite opened again.
-- **Not on macOS yet**: *Stretch to 16:9*, hiding Obs Lite from capture (a capture of the whole
+- **Not on macOS yet**: *Stretch to 16:9*, minimizing to the tray, hiding Obs Lite from capture (a capture of the whole
   display shows Obs Lite; capture a window instead, or minimize it), push-to-talk on a key alone
   and the update notice.
 
@@ -471,7 +474,8 @@ Recordings are named after their start time (`2026-10-16 13-45-02.mp4`) and scre
 - A replay starts at a keyframe (one every 2 s), so it is up to 2 s longer than the maximum
   replay time.
 - Noise suppression downmixes the microphone to mono.
-- Hotkeys need Ctrl or Alt (F-keys excepted), and are off while Settings is open.
+- Hotkeys need Ctrl or Alt (F-keys excepted), and are off while Settings is open, except during a
+  recording or while the replay buffer runs.
 
 ### Windows
 
@@ -532,14 +536,14 @@ A7FC EDEA D7E6 C343 7312  284A 442D A687 E0FF 73EE
 2. Verify the signature of the zip (or, the same way, of the `.msi` or the `.flatpak`):
 
    ```sh
-   gpg --verify obs-lite-0.9.13-portable-windows-x64.zip.asc obs-lite-0.9.13-portable-windows-x64.zip
+   gpg --verify obs-lite-1.0.0-portable-windows-x64.zip.asc obs-lite-1.0.0-portable-windows-x64.zip
    ```
 
    The output must say `Good signature` and show the fingerprint above.
 
 3. Optionally, compare the file's SHA-256 with the one in the release notes:
-   `sha256sum obs-lite-0.9.13-portable-windows-x64.zip`, or on Windows
-   `Get-FileHash obs-lite-0.9.13-portable-windows-x64.zip -Algorithm SHA256`.
+   `sha256sum obs-lite-1.0.0-portable-windows-x64.zip`, or on Windows
+   `Get-FileHash obs-lite-1.0.0-portable-windows-x64.zip -Algorithm SHA256`.
 
 Releases after 0.8.0 also have a build provenance attestation from GitHub for each file. It shows
 that the file was built by this repository's *Release build* workflow, and from which commit. With

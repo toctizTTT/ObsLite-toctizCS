@@ -1,7 +1,7 @@
 //! Small Windows system calls the rest of the app needs.
 
 use std::ffi::OsString;
-use std::os::windows::ffi::OsStringExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -358,8 +358,10 @@ fn explorer() -> Command {
 /// `path` in quotes: Explorer splits its arguments at commas, which a path can hold, and a path
 /// cannot hold a quote.
 fn quoted(path: &Path) -> OsString {
+    // Explorer opens another folder for a path with "/", which one typed in Settings may have.
+    let path: Vec<u16> = path.as_os_str().encode_wide().map(|c| if c == u16::from(b'/') { u16::from(b'\\') } else { c }).collect();
     let mut arg = OsString::from("\"");
-    arg.push(path);
+    arg.push(OsString::from_wide(&path));
     arg.push("\"");
     arg
 }
@@ -1610,6 +1612,7 @@ mod tests {
         assert!(program.is_absolute() && program.ends_with("explorer.exe") && program.exists(), "{program:?}");
         // Unquoted, Explorer took the part before the comma for the folder.
         assert_eq!(quoted(Path::new(r"D:\Videos, games\a.mp4")), OsString::from(r#""D:\Videos, games\a.mp4""#));
+        assert_eq!(quoted(Path::new(r"D:/Videos/games\a.mp4")), OsString::from(r#""D:\Videos\games\a.mp4""#));
     }
 
     #[test]

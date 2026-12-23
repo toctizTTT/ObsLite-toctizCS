@@ -191,7 +191,7 @@
   "faq8_q": "Wo werden meine Aufnahmen gespeichert?",
   "faq8_a": "In deinem Ordner <em>Videos</em>, als MP4-Dateien, benannt nach der Startzeit (zum Beispiel <span class='mono'>2026-10-16 13-45-02.mp4</span>). Den Ordner kannst du unter <em>Einstellungen › Ausgabe</em> ändern.",
   "faq9_q": "Sammelt Obs Lite Daten?",
-  "faq9_a": "Nein. Unter Windows fragt es beim Start nur bei GitHub nach, ob es eine neuere Version gibt, und das lässt sich unter <em>Einstellungen › General</em> abschalten. Das Linux-Flatpak hat überhaupt keinen Netzwerkzugriff.",
+  "faq9_a": "Nein. Unter Windows fragt es beim Start nur bei GitHub nach, ob es eine neuere Version gibt, und das lässt sich unter <em>Einstellungen › Allgemein</em> abschalten. Das Linux-Flatpak hat überhaupt keinen Netzwerkzugriff.",
   "faq10_q": "Läuft es unter Windows 10?",
   "faq10_a": "Ja. Ein Nutzer hat damit unter Windows 10 22H2 stundenlang ohne Probleme aufgenommen. Ein Unterschied: Bei der Fensteraufnahme zeigt Windows 10 auf dem Bildschirm einen gelben Rahmen um das aufgenommene Fenster (nicht in der Aufnahme), und Apps können ihn nicht entfernen. Solange das Fenster den ganzen Bildschirm füllt (ein Spiel im Vollbild), gibt es keinen Rahmen, ebenso wenig bei der Bildschirmaufnahme.",
   "cta_title": "Gönn deinem PC eine Pause.",

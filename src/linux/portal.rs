@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use ashpd::desktop::screencast::{
     CursorMode, OpenPipeWireRemoteOptions, Screencast, SelectSourcesOptions, SourceType, StartCastOptions,
 };
-use ashpd::desktop::{CreateSessionOptions, PersistMode, Session};
+use ashpd::desktop::{CreateSessionOptions, PersistMode, Session, SessionPortal};
 use ashpd::zbus::{self, MatchRule, MessageStream, message};
 use ashpd::zvariant::{self, OwnedObjectPath};
 use futures_util::{FutureExt, StreamExt};
@@ -43,9 +43,15 @@ fn token_path() -> Option<PathBuf> {
     Some(dirs::config_dir()?.join("obs-lite").join("screencast-token"))
 }
 
+/// Whether `text` can be a restore token, which are UUIDs. The portal refuses anything else, such
+/// as a file cut short by a power cut, and would do so every time; without one it asks the user.
+fn is_token(text: &str) -> bool {
+    text.len() == 36 && text.bytes().enumerate().all(|(i, b)| if matches!(i, 8 | 13 | 18 | 23) { b == b'-' } else { b.is_ascii_hexdigit() })
+}
+
 /// Asks the portal for a stream; shows the dialog unless an earlier choice can be restored.
 pub fn start(cursor: bool) -> Result<Cast, String> {
-    let token = token_path().and_then(|p| std::fs::read_to_string(p).ok());
+    let token = token_path().and_then(|p| std::fs::read_to_string(p).ok()).filter(|t| is_token(t));
     let result = pollster::block_on(async {
         let proxy = Screencast::new().await?;
         let session = proxy.create_session(CreateSessionOptions::default()).await?;
@@ -81,14 +87,18 @@ pub fn start(cursor: bool) -> Result<Cast, String> {
     // Restore tokens are single use: keep the new one for next time.
     if let (Some(token), Some(path)) = (new_token, token_path()) {
         let _ = std::fs::create_dir_all(path.parent().unwrap_or(&path));
-        let _ = std::fs::write(path, token);
+        // Whole or not at all: a disk that is full leaves the file empty.
+        let new = path.with_extension("new");
+        if std::fs::write(&new, token).and_then(|()| std::fs::rename(&new, &path)).is_err() {
+            let _ = std::fs::remove_file(&new);
+        }
     }
     let node = node.ok_or_else(|| tr!("el portal no devolvió ninguna imagen", "the portal returned no stream").to_owned())?;
     Ok(Cast { fd, node, session, closed })
 }
 
 /// The `Closed` signal of `session`, on the connection the portal sends it to.
-async fn closed_signal(connection: &zbus::Connection, session: &Session<Screencast>) -> Result<MessageStream, ashpd::Error> {
+pub(super) async fn closed_signal<T: SessionPortal>(connection: &zbus::Connection, session: &Session<T>) -> Result<MessageStream, ashpd::Error> {
     // ashpd does not give out the session's path, only its D-Bus encoding.
     let context = zvariant::serialized::Context::new_dbus(zvariant::LE, 0);
     let path: OwnedObjectPath = zvariant::to_bytes(context, session)?.deserialize()?.0;
@@ -105,5 +115,18 @@ async fn closed_signal(connection: &zbus::Connection, session: &Session<Screenca
 pub fn forget() {
     if let Some(path) = token_path() {
         let _ = std::fs::remove_file(path);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_token_cut_short_is_not_used() {
+        assert!(is_token("5f1c2b1e-0a4d-4f6b-9c3a-1b2d3e4f5a6b"));
+        for cut in ["", "5f1c2b1e-0a4d", "5f1c2b1e-0a4d-4f6b-9c3a-1b2d3e4f5a6\0", "5f1c2b1e_0a4d_4f6b_9c3a_1b2d3e4f5a6b"] {
+            assert!(!is_token(cut), "{cut:?}");
+        }
     }
 }
