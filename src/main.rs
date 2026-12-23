@@ -10,6 +10,7 @@ mod capture;
 mod clips;
 mod config;
 mod media;
+mod theme;
 #[cfg(any(windows, target_os = "macos"))]
 mod fmp4;
 mod mp4;

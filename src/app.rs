@@ -31,36 +31,22 @@ use crate::config::{
 use crate::hotkeys::{self, Binding, GlobalHotkeys};
 use crate::i18n::{self, Language, tr};
 use crate::tray::{Tray, TrayCommand, TrayState};
+use crate::theme::{
+    self, ACCENT as PRIMARY, ACCENT_LIGHT as PRIMARY_LIGHT, ACCENT_SOFT, BAR_TINT, CARD_BORDER,
+    CARD_BORDER_HOVER, CARD_HEAD_SOLID, CARD_HEAD_TINT, CARD_RADIUS, CARD_SOLID, CARD_TINT, CONTROL_RADIUS,
+    GREEN, GREEN_DIM, GREY1, GREY3, MODAL_RADIUS, MODAL_SOLID, MODAL_TINT, PILL_BTN, PILL_BTN_HOVER,
+    RAIL_RADIUS, RAIL_SOLID, RAIL_TINT, RECORDING, RED, RED_DIM, ROW, ROW_HOVER, SPECULAR_RIM,
+    TEXT_MAIN as TEXT_LIGHT, TEXT_SUB as TEXT_MUTED, WELL_BORDER, WELL_FILL, YELLOW, YELLOW_DIM,
+};
 use crate::update;
 
-const DOCK_HEIGHT: f32 = 236.0;
+const DOCK_HEIGHT: f32 = 240.0;
+const RAIL_PANEL_WIDTH: f32 = 60.0;
 
-// OBS "Yami" theme palette.
-const GREY1: Color32 = Color32::from_rgb(0x5B, 0x62, 0x73);
-const GREY3: Color32 = Color32::from_rgb(0x46, 0x4B, 0x59);
-const GREY4: Color32 = Color32::from_rgb(0x3C, 0x40, 0x4D);
-const GREY6: Color32 = Color32::from_rgb(0x27, 0x2A, 0x33);
-const GREY7: Color32 = Color32::from_rgb(0x1D, 0x1F, 0x26);
-/// The docks' body: lighter than the window around them, which has no lines between its parts.
-const DOCK: Color32 = Color32::from_rgb(0x2B, 0x2E, 0x38);
-const GREY8: Color32 = Color32::from_rgb(0x13, 0x14, 0x1A);
-const PRIMARY: Color32 = Color32::from_rgb(0x28, 0x4C, 0xB8);
-const PRIMARY_LIGHT: Color32 = Color32::from_rgb(0x47, 0x6B, 0xD7);
-/// Secondary text: grey with the blue tint of the rest of the window.
-const TEXT_MUTED: Color32 = Color32::from_rgb(0x93, 0x99, 0xA8);
-/// The mixer's icons and slider handles.
-const TEXT_LIGHT: Color32 = Color32::from_rgb(0xE8, 0xEA, 0xF0);
-const RED: Color32 = Color32::from_rgb(0xE3, 0x3B, 0x57);
-/// Stop Recording while recording: dark enough for white text on it to read well.
-const RECORDING: Color32 = Color32::from_rgb(0xC4, 0x2B, 0x45);
-/// The rows of the Sources list, and under the pointer.
-const ROW: Color32 = Color32::from_rgb(0x2A, 0x38, 0x65);
-const ROW_HOVER: Color32 = Color32::from_rgb(0x2F, 0x44, 0x88);
-const YELLOW: Color32 = Color32::from_rgb(0xE5, 0xAF, 0x24);
-const GREEN: Color32 = Color32::from_rgb(0x37, 0xD2, 0x47);
-const RED_DIM: Color32 = Color32::from_rgb(0x7D, 0x12, 0x24);
-const YELLOW_DIM: Color32 = Color32::from_rgb(0x6E, 0x52, 0x0D);
-const GREEN_DIM: Color32 = Color32::from_rgb(0x17, 0x64, 0x1E);
+const GREY4: Color32 = Color32::from_rgb(0x32, 0x2F, 0x4A);
+const GREY6: Color32 = Color32::from_rgb(0x26, 0x23, 0x3A);
+const GREY7: Color32 = theme::MODAL_SOLID;
+const GREY8: Color32 = theme::VOID_BG;
 /// The font family of titles: Segoe UI Semibold on Windows, the normal font elsewhere.
 const TITLE_FONT: &str = "title";
 
@@ -2245,37 +2231,122 @@ impl App {
                 ui.separator();
                 ui.label(RichText::new(concat!("Obs Lite ", env!("CARGO_PKG_VERSION"))).small().color(TEXT_MUTED));
             });
-            ui.add_space(10.0);
-            let studio_active = self.workspace == WorkspaceTab::Studio;
-            let studio_btn = Button::new(RichText::new(tr!("Estudio", "Studio")).color(if studio_active { Color32::WHITE } else { TEXT_LIGHT }))
-                .fill(if studio_active { PRIMARY } else { GREY6 });
-            if ui
-                .add(studio_btn.min_size(vec2(64.0, 22.0)))
-                .on_hover_text(tr!(
-                    "Vista previa, Sources, Audio Mixer y controles de grabación.",
-                    "Main recording studio: Capture Preview, Sources, Audio Mixer, and Controls."
-                ))
-                .clicked()
-            {
-                self.workspace = WorkspaceTab::Studio;
-                self.clips.release_textures();
-            }
-            let clips_active = self.workspace == WorkspaceTab::Clips;
-            let badge_n = self.clips.new_count();
-            let clips_label = if badge_n > 0 { format!("Clips ({badge_n})") } else { "Clips".to_owned() };
-            let clips_btn = Button::new(RichText::new(clips_label).color(if clips_active { Color32::WHITE } else { TEXT_LIGHT }))
-                .fill(if clips_active { PRIMARY } else { GREY6 });
-            if ui
-                .add(clips_btn.min_size(vec2(64.0, 22.0)))
-                .on_hover_text(tr!(
-                    "Galería de clips del Replay Buffer con favoritos y editor de recorte sin pérdida.",
-                    "Replay Buffer Clips gallery with Favorites and lossless MP4 trimmer."
-                ))
-                .clicked()
-            {
-                self.workspace = WorkspaceTab::Clips;
-                self.clips.mark_dirty();
-            }
+            ui.add_space(6.0);
+            let workspace_name = if self.workspace == WorkspaceTab::Clips {
+                tr!("Clips", "Clips")
+            } else {
+                tr!("Estudio", "Studio")
+            };
+            egui::Frame::new()
+                .fill(PILL_BTN)
+                .stroke(Stroke::new(1.0, CARD_BORDER))
+                .corner_radius(10)
+                .inner_margin(Margin::symmetric(9, 2))
+                .show(ui, |ui| {
+                    ui.label(RichText::new(workspace_name).small().strong().color(TEXT_LIGHT));
+                });
+
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if let Some(rec_elapsed) = self.timer() {
+                    egui::Frame::new()
+                        .fill(Color32::from_rgba_unmultiplied(0xC4, 0x2B, 0x45, 72))
+                        .stroke(Stroke::new(1.0, RED))
+                        .corner_radius(10)
+                        .inner_margin(Margin::symmetric(9, 2))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 5.0;
+                                let (dot, _) = ui.allocate_exact_size(vec2(7.0, 7.0), Sense::hover());
+                                ui.painter().circle_filled(dot.center(), 3.2, RED);
+                                ui.label(RichText::new(format!("REC {}", clock(rec_elapsed))).small().strong().color(Color32::WHITE));
+                            });
+                        });
+                } else if self.is_replaying() {
+                    egui::Frame::new()
+                        .fill(ACCENT_SOFT)
+                        .stroke(Stroke::new(1.0, PRIMARY))
+                        .corner_radius(10)
+                        .inner_margin(Margin::symmetric(9, 2))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 5.0;
+                                let (dot, _) = ui.allocate_exact_size(vec2(7.0, 7.0), Sense::hover());
+                                ui.painter().circle_filled(dot.center(), 3.2, GREEN);
+                                ui.label(RichText::new("Replay Buffer").small().strong().color(TEXT_LIGHT));
+                            });
+                        });
+                }
+            });
+        });
+    }
+
+    fn left_rail(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, clips_badge: usize, frosted: bool) {
+        let panel_rect = ui.available_rect_before_wrap();
+        let pill_rect = Rect::from_min_max(
+            pos2(panel_rect.left() + 8.0, panel_rect.top() + 8.0),
+            pos2(panel_rect.right() - 6.0, panel_rect.bottom() - 8.0),
+        );
+        let screen = ctx.content_rect();
+        let blur = if frosted {
+            self.bg.panel_blur_sample(screen, pill_rect, self.config.background_mode)
+        } else {
+            None
+        };
+        let fill = if frosted { RAIL_TINT } else { RAIL_SOLID };
+        theme::paint_glass_panel(ui.painter(), pill_rect, CornerRadius::same(RAIL_RADIUS), fill, SPECULAR_RIM, blur, true);
+
+        let studio_tip = tr!(
+            "Vista previa, Sources, Audio Mixer y controles de grabación.",
+            "Main recording studio: Capture Preview, Sources, Audio Mixer, and Controls."
+        );
+        let clips_tip = tr!(
+            "Galería de clips del Replay Buffer con favoritos y editor de recorte sin pérdida.",
+            "Replay Buffer Clips gallery with Favorites and lossless MP4 trimmer."
+        );
+
+        ui.scope_builder(egui::UiBuilder::new().max_rect(pill_rect.shrink2(vec2(3.0, 8.0))), |ui| {
+            ui.with_layout(Layout::top_down(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.y = 8.0;
+                if rail_icon_button(ui, RailIcon::Studio, self.workspace == WorkspaceTab::Studio, 0)
+                    .on_hover_text(format!("{}\n{studio_tip}", tr!("Estudio", "Studio")))
+                    .clicked()
+                {
+                    self.workspace = WorkspaceTab::Studio;
+                    self.clips.release_textures();
+                }
+                if rail_icon_button(ui, RailIcon::Clips, self.workspace == WorkspaceTab::Clips, clips_badge)
+                    .on_hover_text(format!("Clips\n{clips_tip}"))
+                    .clicked()
+                {
+                    self.workspace = WorkspaceTab::Clips;
+                    self.clips.mark_dirty();
+                }
+
+                let (div, _) = ui.allocate_exact_size(vec2(24.0, 6.0), Sense::hover());
+                ui.painter().line_segment([pos2(div.left(), div.center().y), pos2(div.right(), div.center().y)], Stroke::new(1.0, CARD_BORDER));
+
+                if rail_icon_button(ui, RailIcon::Screenshot, false, 0)
+                    .on_hover_text(tr!("Hacer captura de pantalla", "Take Screenshot"))
+                    .clicked()
+                {
+                    self.take_screenshot(ctx);
+                }
+                if rail_icon_button(ui, RailIcon::Folder, false, 0)
+                    .on_hover_text(tr!("Mostrar grabaciones", "Show Recordings"))
+                    .clicked()
+                {
+                    self.show_recordings(ctx);
+                }
+            });
+
+            ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
+                if rail_icon_button(ui, RailIcon::Settings, self.settings.is_some(), 0)
+                    .on_hover_text(tr!("Ajustes", "Settings"))
+                    .clicked()
+                {
+                    self.open_settings();
+                }
+            });
         });
     }
 
@@ -2295,7 +2366,18 @@ impl App {
     }
 
     fn preview_area(&mut self, ui: &mut egui::Ui) {
-        let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        let (card_rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        let frosted = !self.hidden && self.bg.has_texture();
+        let screen = ui.ctx().content_rect();
+        let blur = if frosted {
+            self.bg.panel_blur_sample(screen, card_rect, self.config.background_mode)
+        } else {
+            None
+        };
+        let fill = if frosted { CARD_TINT } else { CARD_SOLID };
+        theme::paint_glass_panel(ui.painter(), card_rect, CornerRadius::same(CARD_RADIUS), fill, SPECULAR_RIM, blur, true);
+
+        let rect = card_rect.shrink(8.0);
         let (source, stretch) = {
             let session = self.active_session().or(self.preview.as_ref());
             let source = session.and_then(Session::source_size);
@@ -2326,7 +2408,7 @@ impl App {
         if screenshot {
             self.take_screenshot(ui.ctx());
         }
-        let painter = ui.painter_at(rect);
+        let painter = ui.painter_at(card_rect);
         let picture = self.texture.as_ref().map(|t| t.resolution());
         let (canvas, _) = preview_canvas(rect, ui.ctx().pixels_per_point(), preview_source, picture);
         // The capture thread makes the preview from the raw frame, so ask for the width the
@@ -2337,7 +2419,7 @@ impl App {
         if let Some(session) = self.active_session().or(self.preview.as_ref()) {
             session.shared.preview_width.store(source_pixels.min(MAX_TEXTURE_SIDE), Ordering::Relaxed);
         }
-        painter.rect_filled(canvas, 0.0, Color32::BLACK);
+        painter.rect_filled(canvas, CornerRadius::same(8), Color32::BLACK);
         if !self.config.preview && !self.picking_region && self.selected.is_some() {
             let msg = tr!("Vista previa desactivada · clic derecho para activarla", "Preview disabled · right-click to enable it");
             painter.text(canvas.center(), Align2::CENTER_CENTER, msg, FontId::proportional(15.0), TEXT_MUTED);
@@ -2351,8 +2433,8 @@ impl App {
             // Nothing to show yet: the first thing to do is right there.
             None if self.selected.is_none() => {
                 let text = RichText::new(format!("+  {}", tr!("Añadir fuente", "Add Source"))).size(15.0).color(Color32::WHITE);
-                let button = Button::new(text).fill(PRIMARY).min_size(vec2(170.0, 38.0));
-                let place = Rect::from_center_size(canvas.center(), vec2(canvas.width().min(400.0), 38.0));
+                let button = Button::new(text).fill(PRIMARY).corner_radius(12).min_size(vec2(176.0, 40.0));
+                let place = Rect::from_center_size(canvas.center(), vec2(canvas.width().min(400.0), 40.0));
                 let mut area = ui.new_child(egui::UiBuilder::new().max_rect(place).layout(Layout::top_down(Align::Center)));
                 let (add, menu) = egui::containers::menu::MenuButton::from_button(button).ui(&mut area, |ui| self.add_source_menu(ui));
                 if add.clicked() {
@@ -2473,15 +2555,27 @@ impl App {
     }
 
     fn docks(&mut self, ui: &mut egui::Ui) {
-        let gap = 4.0;
+        let gap = 8.0;
         let width = ui.available_width() - gap * 2.0;
         let height = ui.available_height();
         let translucent = !self.hidden && self.bg.has_texture();
+        let screen = ui.ctx().content_rect();
+        let origin = ui.next_widget_position();
+        let widths = [width * 0.285, width * 0.425, width * 0.290];
+        let mut x = origin.x;
+        let mut blurs = [None; 3];
+        for (slot, &w) in blurs.iter_mut().zip(&widths) {
+            if translucent {
+                let r = Rect::from_min_size(pos2(x, origin.y), vec2(w, height));
+                *slot = self.bg.panel_blur_sample(screen, r, self.config.background_mode);
+            }
+            x += w + gap;
+        }
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
-            dock(ui, tr!("Fuentes", "Sources"), vec2(width * 0.30, height), translucent, |ui| self.sources_dock(ui));
-            dock(ui, tr!("Mezclador de audio", "Audio Mixer"), vec2(width * 0.44, height), translucent, |ui| self.mixer_dock(ui));
-            dock(ui, tr!("Controles", "Controls"), vec2(width * 0.26, height), translucent, |ui| self.controls_dock(ui));
+            dock(ui, tr!("Fuentes", "Sources"), vec2(widths[0], height), translucent, blurs[0], |ui| self.sources_dock(ui));
+            dock(ui, tr!("Mezclador de audio", "Audio Mixer"), vec2(widths[1], height), translucent, blurs[1], |ui| self.mixer_dock(ui));
+            dock(ui, tr!("Controles", "Controls"), vec2(widths[2], height), translucent, blurs[2], |ui| self.controls_dock(ui));
         });
     }
 
@@ -2733,29 +2827,36 @@ impl App {
                 if db.abs() < 0.05 { "0.0 dB".to_owned() } else if db > 0.0 { format!("+{db:.1} dB") } else { format!("{db:.1} dB") }
             };
 
-            ui.horizontal(|ui| {
-                ui.label(label);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(RichText::new(vol_db_text).color(TEXT_MUTED));
-                    if let Some(e) = input.shared.error() {
-                        ui.label(RichText::new("Error").small().color(RED)).on_hover_text(e);
-                    }
+            egui::Frame::new()
+                .fill(WELL_FILL)
+                .stroke(Stroke::new(1.0, WELL_BORDER))
+                .corner_radius(10)
+                .inner_margin(Margin::symmetric(8, 5))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&label).strong().color(TEXT_LIGHT));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(RichText::new(vol_db_text).small().color(TEXT_MUTED));
+                            if let Some(e) = input.shared.error() {
+                                ui.label(RichText::new("Error").small().color(RED)).on_hover_text(e);
+                            }
+                        });
+                    });
+                    meter(ui, self.meter_db[i], self.meter_peak_db[i], *muted || waiting);
+                    ui.horizontal(|ui| {
+                        let width = (ui.available_width() - 38.0).max(60.0);
+                        let changed = volume_slider(ui, volume, *muted, width);
+                        let tip = if *muted { tr!("Quitar silencio", "Unmute") } else { tr!("Silenciar", "Mute") };
+                        let toggled = mute_button(ui, *muted).on_hover_text(tip).clicked();
+                        if toggled {
+                            *muted = !*muted;
+                        }
+                        if changed || toggled {
+                            input.shared.set_gain(channel_gain(*volume, *muted || waiting));
+                        }
+                    });
                 });
-            });
-            meter(ui, self.meter_db[i], self.meter_peak_db[i], *muted || waiting);
-            ui.horizontal(|ui| {
-                let width = (ui.available_width() - 40.0).max(60.0);
-                let changed = volume_slider(ui, volume, *muted, width);
-                let tip = if *muted { tr!("Quitar silencio", "Unmute") } else { tr!("Silenciar", "Mute") };
-                let toggled = mute_button(ui, *muted).on_hover_text(tip).clicked();
-                if toggled {
-                    *muted = !*muted;
-                }
-                if changed || toggled {
-                    input.shared.set_gain(channel_gain(*volume, *muted || waiting));
-                }
-            });
-            ui.add_space(8.0);
+            ui.add_space(6.0);
         }
         let limiting = matches!(&self.rec, RecState::Active { mixer: Some(mixer), .. } if mixer.limiting());
         if limiting {
@@ -2983,16 +3084,24 @@ impl App {
         // also close the dialog.
         let capturing = dialog.capturing.is_some();
         let mut decision = None;
+        let frosted = !self.hidden && self.bg.has_texture();
         let response = egui::Modal::new(egui::Id::unique("settings"))
-            .frame(egui::Frame::new().fill(GREY7).stroke(Stroke::new(1.0, GREY4)).corner_radius(6).inner_margin(12))
+            .frame(
+                egui::Frame::new()
+                    .fill(if frosted { MODAL_TINT } else { MODAL_SOLID })
+                    .stroke(Stroke::new(1.0, SPECULAR_RIM))
+                    .corner_radius(MODAL_RADIUS)
+                    .inner_margin(14),
+            )
             .show(ctx, |ui| {
                 ui.set_width(700.0);
-                ui.label(title_text(ui, tr!("Ajustes", "Settings"), 17.0));
+                ui.label(title_text(ui, tr!("Ajustes", "Settings"), 17.5));
                 ui.add_space(8.0);
                 // Fixed body size: a modal has unbounded height, so nothing may grow to fill it.
                 let body = (ctx.content_rect().height() - 130.0).clamp(240.0, 390.0);
                 ui.horizontal_top(|ui| {
                     ui.allocate_ui_with_layout(vec2(130.0, body), Layout::top_down(Align::Min), |ui| {
+                        ui.spacing_mut().item_spacing.y = 4.0;
                         for (page, name, tip) in [
                             (
                                 SettingsPage::General,
@@ -3052,9 +3161,10 @@ impl App {
                             ),
                         ] {
                             let selected = dialog.page == page;
-                            let button = Button::new(name)
+                            let button = Button::new(RichText::new(name).color(if selected { Color32::WHITE } else { TEXT_LIGHT }))
                                 .fill(if selected { PRIMARY } else { Color32::TRANSPARENT })
-                                .min_size(vec2(130.0, 28.0));
+                                .corner_radius(CONTROL_RADIUS)
+                                .min_size(vec2(130.0, 29.0));
                             if ui.add(button).on_hover_text(tip).clicked() {
                                 // A hotkey wait only makes sense on its own page.
                                 (dialog.page, dialog.capturing) = (page, None);
@@ -3062,7 +3172,7 @@ impl App {
                         }
                     });
                     let (line, _) = ui.allocate_exact_size(vec2(9.0, body), Sense::hover());
-                    ui.painter().vline(line.center().x, line.y_range(), Stroke::new(1.0, GREY4));
+                    ui.painter().vline(line.center().x, line.y_range(), Stroke::new(1.0, CARD_BORDER));
                     ui.allocate_ui_with_layout(vec2(ui.available_width(), body), Layout::top_down(Align::Min), |ui| {
                         ui.set_min_height(body);
                         if recording {
@@ -3812,7 +3922,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.last_drawn = Instant::now();
         let ctx = ui.ctx().clone();
-        // Do not decode or render custom background while hidden in tray.
+        // Do not decode or render backdrop textures while hidden in tray.
         if !self.hidden {
             self.bg.sync(&ctx, self.config.background_image.as_deref());
         }
@@ -3831,15 +3941,24 @@ impl eframe::App for App {
         if !self.hidden && !on_clips {
             self.clips.sync_badge_count(&clips_dir, &self.saved_clips_session);
         }
-        // No lines between the parts of the window: the docks stand out by being lighter.
-        let bar_fill = if has_bg { Color32::from_rgba_unmultiplied(0x13, 0x14, 0x1A, 175) } else { GREY8 };
+        let clips_badge = self.clips.new_count();
+        let bar_fill = if has_bg { BAR_TINT } else { GREY8 };
         let area_fill = if has_bg { Color32::TRANSPARENT } else { GREY8 };
-        let bar = egui::Frame::new().fill(bar_fill).inner_margin(Margin::symmetric(8, 3));
+        let bar = egui::Frame::new()
+            .fill(bar_fill)
+            .stroke(Stroke::new(1.0, CARD_BORDER))
+            .inner_margin(Margin::symmetric(8, 3));
         egui::Panel::top("menu").frame(bar).show_separator_line(false).show(ui, |ui| self.menu_bar(ui, frame));
         egui::Panel::bottom("status")
             .frame(bar.inner_margin(Margin::symmetric(10, 4)))
             .show_separator_line(false)
             .show(ui, |ui| self.status_bar(ui));
+        egui::Panel::left("rail")
+            .frame(egui::Frame::new().fill(Color32::TRANSPARENT).inner_margin(Margin::same(0)))
+            .show_separator_line(false)
+            .resizable(false)
+            .exact_size(RAIL_PANEL_WIDTH)
+            .show(ui, |ui| self.left_rail(ui, &ctx, clips_badge, has_bg));
         if on_clips {
             let replay_active = self.is_replaying();
             let replay_stats = self
@@ -3855,6 +3974,9 @@ impl eframe::App for App {
                 self.config.replay_toast_duration_ms,
                 self.config.replay_toast_blur,
             );
+            let bg_mode = self.config.background_mode;
+            let replay_seconds = self.config.replay_seconds;
+            let replay_max_ram_mb = self.config.replay_max_ram_mb;
             let clips_action = egui::CentralPanel::default()
                 .frame(egui::Frame::new().fill(area_fill).inner_margin(Margin::same(0)))
                 .show(ui, |ui| {
@@ -3867,6 +3989,11 @@ impl eframe::App for App {
                         &self.saved_clips_session,
                         replay_stats,
                         replay_active,
+                        replay_seconds,
+                        replay_max_ram_mb,
+                        &self.bg,
+                        bg_mode,
+                        has_bg,
                     )
                 })
                 .inner;
@@ -3920,13 +4047,13 @@ impl eframe::App for App {
             }
         } else {
             egui::Panel::bottom("docks")
-                .frame(egui::Frame::new().fill(area_fill).inner_margin(Margin::symmetric(4, 4)))
+                .frame(egui::Frame::new().fill(area_fill).inner_margin(Margin::symmetric(8, 6)))
                 .show_separator_line(false)
                 .resizable(false)
                 .exact_size(DOCK_HEIGHT)
                 .show(ui, |ui| self.docks(ui));
             egui::CentralPanel::default()
-                .frame(egui::Frame::new().fill(area_fill).inner_margin(Margin::same(6)))
+                .frame(egui::Frame::new().fill(area_fill).inner_margin(Margin::symmetric(8, 4)))
                 .show(ui, |ui| self.preview_area(ui));
         }
         self.settings_dialog(&ctx, frame);
@@ -4332,20 +4459,37 @@ fn paste_camera(rgba: &mut [u8], width: u32, height: u32, frame: &CameraFrame, p
     }
 }
 
-/// An OBS-style dock: a titled panel, set apart from the window by its lighter fill and from its
-/// darker title strip.
-fn dock(ui: &mut egui::Ui, title: &str, size: Vec2, translucent: bool, content: impl FnOnce(&mut egui::Ui)) {
-    let body_fill = if translucent { Color32::from_rgba_unmultiplied(0x2B, 0x2E, 0x38, 210) } else { DOCK };
-    let head_fill = if translucent { Color32::from_rgba_unmultiplied(0x1D, 0x1F, 0x26, 232) } else { GREY7 };
+/// A spatial smoked glass dock card with rounded top header band and crisp specular rim.
+fn dock(
+    ui: &mut egui::Ui,
+    title: &str,
+    size: Vec2,
+    translucent: bool,
+    blur: Option<(egui::TextureId, Rect)>,
+    content: impl FnOnce(&mut egui::Ui),
+) {
+    let body_fill = if translucent { CARD_TINT } else { CARD_SOLID };
+    let head_fill = if translucent { CARD_HEAD_TINT } else { CARD_HEAD_SOLID };
     ui.allocate_ui_with_layout(size, Layout::top_down(Align::Min), |ui| {
-        egui::Frame::new().fill(body_fill).corner_radius(4).show(ui, |ui| {
+        let panel_rect = Rect::from_min_size(ui.next_widget_position(), size);
+        theme::paint_glass_panel(ui.painter(), panel_rect, CornerRadius::same(CARD_RADIUS), body_fill, CARD_BORDER, blur, true);
+        egui::Frame::new().corner_radius(CARD_RADIUS).show(ui, |ui| {
             ui.set_min_size(size);
             ui.set_max_width(size.x);
-            egui::Frame::new().fill(head_fill).corner_radius(CornerRadius { nw: 4, ne: 4, sw: 0, se: 0 }).inner_margin(Margin::symmetric(8, 4)).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(title_text(ui, title, 13.0));
-            });
-            egui::Frame::new().inner_margin(Margin::same(8)).show(ui, |ui| {
+            egui::Frame::new()
+                .fill(head_fill)
+                .corner_radius(CornerRadius { nw: CARD_RADIUS, ne: CARD_RADIUS, sw: 0, se: 0 })
+                .inner_margin(Margin::symmetric(12, 6))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(title_text(ui, title, 13.0));
+                });
+            let head_bottom = ui.cursor().top();
+            ui.painter().line_segment(
+                [pos2(panel_rect.left() + 1.0, head_bottom), pos2(panel_rect.right() - 1.0, head_bottom)],
+                Stroke::new(1.0, WELL_BORDER),
+            );
+            egui::Frame::new().inner_margin(Margin::symmetric(9, 8)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.set_height(ui.available_height());
                 content(ui);
@@ -4356,7 +4500,7 @@ fn dock(ui: &mut egui::Ui, title: &str, size: Vec2, translucent: bool, content: 
 
 /// A row of the Sources list: what it is, as an icon and text. `menu`: a click opens its options.
 fn list_row(ui: &mut egui::Ui, icon: Icon, text: &str, menu: bool) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 29.0), Sense::click());
     let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
     let fill = if open {
         PRIMARY
@@ -4365,8 +4509,10 @@ fn list_row(ui: &mut egui::Ui, icon: Icon, text: &str, menu: bool) -> egui::Resp
     } else {
         ROW
     };
+    let border = if open { PRIMARY_LIGHT } else if menu && response.hovered() { CARD_BORDER_HOVER } else { CARD_BORDER };
     let painter = ui.painter();
-    painter.rect_filled(rect, 4.0, fill);
+    painter.rect_filled(rect, CornerRadius::same(CONTROL_RADIUS), fill);
+    painter.rect_stroke(rect, CornerRadius::same(CONTROL_RADIUS), Stroke::new(1.0, border), egui::StrokeKind::Inside);
     let icon_at = pos2(rect.left() + 17.0, rect.center().y);
     paint_icon(painter, icon, icon_at, 6.0, TEXT_LIGHT);
     let left = rect.left() + 32.0;
@@ -4447,9 +4593,9 @@ fn meter(ui: &mut egui::Ui, db: [f32; 2], peak_db: [f32; 2], muted: bool) {
         let level = x_of(db[ch]);
         for (from, to, dim, lit) in zones {
             let zone = Rect::from_x_y_ranges(x_of(from)..=x_of(to), bar.y_range());
-            painter.rect_filled(zone, 0.0, dim);
+            painter.rect_filled(zone, CornerRadius::same(2), dim);
             if level > zone.left() {
-                painter.rect_filled(Rect::from_x_y_ranges(zone.left()..=level.min(zone.right()), bar.y_range()), 0.0, lit);
+                painter.rect_filled(Rect::from_x_y_ranges(zone.left()..=level.min(zone.right()), bar.y_range()), CornerRadius::same(2), lit);
             }
         }
         if !muted && peak_db[ch] > -60.0 {
@@ -4580,9 +4726,86 @@ fn icon_text_button(ui: &mut egui::Ui, icon: Icon, color: Color32, text: RichTex
     response.response
 }
 
+#[derive(Clone, Copy)]
+enum RailIcon {
+    Studio,
+    Clips,
+    Screenshot,
+    Folder,
+    Settings,
+}
+
+fn rail_icon_button(ui: &mut egui::Ui, icon: RailIcon, active: bool, badge: usize) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(38.0, 38.0), Sense::click());
+    let bg = if active {
+        ACCENT_SOFT
+    } else if resp.hovered() {
+        PILL_BTN_HOVER
+    } else {
+        Color32::TRANSPARENT
+    };
+    let p = ui.painter();
+    p.circle_filled(rect.center(), 18.0, bg);
+    if active {
+        p.circle_stroke(rect.center(), 18.0, Stroke::new(1.2, PRIMARY));
+    }
+    let fg = if active || resp.hovered() { TEXT_LIGHT } else { TEXT_MUTED };
+    paint_rail_icon(p, icon, rect.center(), 7.5, fg);
+    if badge > 0 {
+        let label = if badge > 99 { "99+".to_owned() } else { badge.to_string() };
+        let pill_w = if badge > 9 { 18.0 } else { 14.0 };
+        let pill = Rect::from_center_size(pos2(rect.right() - 6.0, rect.top() + 7.0), vec2(pill_w, 14.0));
+        p.rect_filled(pill, CornerRadius::same(7), RED);
+        p.text(pill.center(), Align2::CENTER_CENTER, label, FontId::proportional(9.5), Color32::WHITE);
+    }
+    resp
+}
+
+fn paint_rail_icon(p: &egui::Painter, icon: RailIcon, c: egui::Pos2, s: f32, color: Color32) {
+    let stroke = Stroke::new(1.5, color);
+    match icon {
+        RailIcon::Studio => {
+            let screen = Rect::from_min_max(c + vec2(-s, -s * 0.78), c + vec2(s, s * 0.45));
+            p.rect_stroke(screen, CornerRadius::same(2), stroke, egui::StrokeKind::Inside);
+            p.line_segment([c + vec2(0.0, s * 0.45), c + vec2(0.0, s * 0.85)], stroke);
+            p.line_segment([c + vec2(-s * 0.5, s * 0.85), c + vec2(s * 0.5, s * 0.85)], stroke);
+            p.circle_filled(c + vec2(0.0, -s * 0.16), s * 0.22, color);
+        }
+        RailIcon::Clips => {
+            let frame = Rect::from_min_max(c + vec2(-s * 0.95, -s * 0.75), c + vec2(s * 0.95, s * 0.75));
+            p.rect_stroke(frame, CornerRadius::same(3), stroke, egui::StrokeKind::Inside);
+            let tri = vec![c + vec2(-s * 0.25, -s * 0.35), c + vec2(s * 0.38, 0.0), c + vec2(-s * 0.25, s * 0.35)];
+            p.add(egui::Shape::convex_polygon(tri, color, Stroke::NONE));
+        }
+        RailIcon::Screenshot => {
+            let body = Rect::from_min_max(c + vec2(-s * 0.95, -s * 0.52), c + vec2(s * 0.95, s * 0.72));
+            p.rect_stroke(body, CornerRadius::same(3), stroke, egui::StrokeKind::Inside);
+            let bump = Rect::from_min_max(c + vec2(-s * 0.42, -s * 0.82), c + vec2(s * 0.42, -s * 0.52));
+            p.rect_filled(bump, CornerRadius::same(1), color);
+            p.circle_stroke(c + vec2(0.0, s * 0.10), s * 0.33, stroke);
+        }
+        RailIcon::Folder => {
+            let tab = Rect::from_min_max(c + vec2(-s * 0.9, -s * 0.72), c + vec2(-s * 0.1, -s * 0.42));
+            p.rect_filled(tab, CornerRadius::same(2), color);
+            let body = Rect::from_min_max(c + vec2(-s * 0.95, -s * 0.45), c + vec2(s * 0.95, s * 0.72));
+            p.rect_stroke(body, CornerRadius::same(2), stroke, egui::StrokeKind::Inside);
+        }
+        RailIcon::Settings => {
+            p.circle_stroke(c, s * 0.52, stroke);
+            p.circle_filled(c, s * 0.18, color);
+            for k in 0..6 {
+                let a = (k as f32) * (std::f32::consts::TAU / 6.0);
+                let p0 = c + vec2(a.cos() * s * 0.56, a.sin() * s * 0.56);
+                let p1 = c + vec2(a.cos() * s * 0.92, a.sin() * s * 0.92);
+                p.line_segment([p0, p1], Stroke::new(1.8, color));
+            }
+        }
+    }
+}
+
 /// Square button with a drawn icon (the pause button next to tr!("Detener Grabación", "Stop Recording")).
 fn icon_button(ui: &mut egui::Ui, icon: Icon, size: f32, enabled: bool, checked: bool) -> egui::Response {
-    let button = Button::new("").min_size(vec2(size, size)).fill(if checked { PRIMARY } else { GREY4 });
+    let button = Button::new("").min_size(vec2(size, size)).corner_radius(CONTROL_RADIUS).fill(if checked { PRIMARY } else { GREY4 });
     let response = ui.add_enabled(enabled, button);
     let color = if enabled { Color32::WHITE } else { TEXT_MUTED };
     paint_icon(ui.painter(), icon, response.rect.center(), 6.0, color);
@@ -4594,8 +4817,8 @@ fn mute_button(ui: &mut egui::Ui, muted: bool) -> egui::Response {
     let response = ui.add(
         Button::new("")
             .min_size(vec2(28.0, 22.0))
-            .corner_radius(CornerRadius::same(4))
-            .fill(if muted { RED_DIM } else { GREY4 }),
+            .corner_radius(CornerRadius::same(8))
+            .fill(if muted { RED_DIM } else { PILL_BTN }),
     );
     let c = response.rect.center() - vec2(2.5, 0.0);
     let color = if muted { RED } else { TEXT_LIGHT };
@@ -4738,40 +4961,7 @@ fn apply_language(
 }
 
 fn apply_theme(ctx: &egui::Context) {
-    let mut v = egui::Visuals::dark();
-    v.panel_fill = GREY7;
-    v.window_fill = GREY7;
-    v.window_stroke = Stroke::new(1.0, GREY4);
-    v.extreme_bg_color = GREY8;
-    v.faint_bg_color = GREY6;
-    v.selection.bg_fill = PRIMARY;
-    v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
-    v.hyperlink_color = PRIMARY_LIGHT;
-    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, GREY4);
-    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, Color32::WHITE);
-    for (w, fill) in [
-        (&mut v.widgets.inactive, GREY4),
-        (&mut v.widgets.hovered, GREY3),
-        (&mut v.widgets.active, GREY7),
-        (&mut v.widgets.open, GREY3),
-    ] {
-        w.bg_fill = fill;
-        w.weak_bg_fill = fill;
-        w.corner_radius = CornerRadius::same(4);
-        w.fg_stroke = Stroke::new(1.0, Color32::WHITE);
-    }
-    v.widgets.inactive.bg_stroke = Stroke::NONE;
-    v.widgets.hovered.bg_stroke = Stroke::new(1.0, GREY1);
-    v.widgets.active.bg_stroke = Stroke::new(1.0, PRIMARY);
-    ctx.set_visuals(v);
-    ctx.global_style_mut(|style| {
-        // egui's small text is 9 px, hard to read in the status bar and the notes; body text is 12.5.
-        style.text_styles.insert(egui::TextStyle::Small, FontId::proportional(11.0));
-        style.spacing.item_spacing = vec2(6.0, 4.0);
-        style.spacing.button_padding = vec2(10.0, 4.0);
-        style.spacing.interact_size.y = 24.0;
-    });
-    ctx.set_theme(egui::ThemePreference::Dark);
+    crate::theme::apply_visuals(ctx);
 }
 
 /// "(Ctrl+Alt+R)" or "(Ctrl+Alt+R, F9)" for tooltips, or nothing when unassigned.
@@ -7203,5 +7393,76 @@ mod tests {
             paste_camera(&mut rgba, width, height, &frame, Place::default());
             assert!(rgba.chunks(4).any(|p| p == [30, 20, 10, 255]), "{width}x{height}: no webcam");
         }
+    }
+
+    #[test]
+    fn studio_and_clips_render_cleanly_at_min_size() {
+        use eframe::App as _;
+        let _language = LANGUAGE.lock().unwrap_or_else(|e| e.into_inner());
+        let min_screen = vec2(900.0, 620.0);
+        for language in [Language::English, Language::Vietnamese] {
+            i18n::set(language);
+            for tab in [WorkspaceTab::Studio, WorkspaceTab::Clips] {
+                let mut app = test_app();
+                app.workspace = tab;
+                let ctx = egui::Context::default();
+                apply_theme(&ctx);
+                apply_language(&ctx, Some(language), crate::platform::sys::ui_fonts(), crate::platform::sys::cjk_font);
+                let mut frame = eframe::Frame::_new_kittest();
+                let mut shapes = Vec::new();
+                for _ in 0..3 {
+                    let input = egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, min_screen)),
+                        ..Default::default()
+                    };
+                    let mut out = ctx.run_ui(input, |ui| app.ui(ui, &mut frame));
+                    out.textures_delta.clear();
+                    shapes = out.shapes;
+                }
+                let mut texts = Vec::new();
+                let mut pending: Vec<_> = shapes.into_iter().map(|s| s.shape).collect();
+                while let Some(shape) = pending.pop() {
+                    match shape {
+                        egui::Shape::Vec(inner) => pending.extend(inner),
+                        egui::Shape::Text(t) => {
+                            let rect = t.galley.rect.translate(t.pos.to_vec2()).shrink(1.0);
+                            assert!(
+                                rect.left() >= -0.5
+                                    && rect.right() <= min_screen.x + 0.5
+                                    && rect.top() >= -0.5
+                                    && rect.bottom() <= min_screen.y + 0.5,
+                                "{language:?} {tab:?}: '{}' overflowed {rect:?}",
+                                t.galley.text()
+                            );
+                            assert!(!t.galley.elided, "{language:?} {tab:?}: '{}' is elided at 900x620", t.galley.text());
+                            texts.push(t.galley.text().to_owned());
+                        }
+                        _ => {}
+                    }
+                }
+                match tab {
+                    WorkspaceTab::Studio => {
+                        for expected in [
+                            tr!("Iniciar Grabación", "Start Recording"),
+                            tr!("Iniciar búfer de repetición", "Start Replay Buffer"),
+                            tr!("Ajustes", "Settings"),
+                            tr!("Salir", "Exit"),
+                        ] {
+                            assert!(texts.iter().any(|t| t == expected), "{language:?} missing '{expected}': {texts:?}");
+                        }
+                    }
+                    WorkspaceTab::Clips => {
+                        for expected in [
+                            tr!("Todos los clips", "All Clips"),
+                            tr!("Ajustes de Replay", "Replay Settings"),
+                            tr!("Abrir carpeta", "Open Folder"),
+                        ] {
+                            assert!(texts.iter().any(|t| t == expected), "{language:?} missing '{expected}': {texts:?}");
+                        }
+                    }
+                }
+            }
+        }
+        i18n::set(Language::Spanish);
     }
 }
