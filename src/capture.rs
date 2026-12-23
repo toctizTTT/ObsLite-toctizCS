@@ -95,6 +95,7 @@ pub struct AudioApp {
 
 /// Advanced encoder tuning options passed through to the platform encoder.
 #[derive(Clone, Copy, Debug)]
+#[allow(dead_code)]
 pub struct EncoderOptions {
     pub preference: EncoderPreference,
     /// Custom video bitrate in Kbps (`0` = automatic from `Quality`).

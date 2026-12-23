@@ -213,7 +213,7 @@ pub(crate) fn extract_ttf_family_name(data: &[u8]) -> Option<String> {
         let raw = data.get(off..off.checked_add(len)?)?;
         let parsed = match platform {
             0 | 3 if raw.len() >= 2 && raw.len() % 2 == 0 => {
-                let units: Vec<u16> = raw.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+                let units: Vec<u16> = raw.as_chunks::<2>().0.iter().map(|&c| u16::from_be_bytes(c)).collect();
                 String::from_utf16(&units).ok()
             }
             1 => Some(raw.iter().map(|&b| b as char).collect()),
@@ -382,11 +382,11 @@ fn decode_audio_file_wav(path: &Path, volume: f32) -> Option<Vec<u8>> {
                 if buf.Lock(&mut ptr, None, Some(&mut len)).is_ok() {
                     if !ptr.is_null() {
                         let bytes = std::slice::from_raw_parts(ptr, len as usize);
-                        for chunk in bytes.chunks_exact(2) {
+                        for &chunk in bytes.as_chunks::<2>().0 {
                             if out_samples.len() >= cap {
                                 break;
                             }
-                            let s = f32::from(i16::from_le_bytes([chunk[0], chunk[1]])) / 32768.0;
+                            let s = f32::from(i16::from_le_bytes(chunk)) / 32768.0;
                             out_samples.push(s * vol);
                         }
                     }
@@ -867,6 +867,7 @@ fn render_card_backdrop(
     pixels
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_logo(
     pixels: &mut [u32],
     card_w: i32,
@@ -999,6 +1000,7 @@ pub(crate) unsafe fn draw_line(dc: HDC, text: &[u16], x: i32, top: i32, bottom: 
     let _ = unsafe { TextOutW(dc, x, y, &shown) };
 }
 
+#[allow(clippy::too_many_arguments)]
 unsafe fn draw_text_to_card(
     pixels: &mut [u32],
     card_w: i32,
@@ -1073,6 +1075,7 @@ unsafe fn draw_text_to_card(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 unsafe fn draw_text_to_card_centered(
     pixels: &mut [u32],
     card_w: i32,
@@ -1183,6 +1186,7 @@ fn scale_card_pixels(src: &[u32], w: i32, h: i32, scale: f32, dst: &mut Vec<u32>
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn present_dib(state: &mut ToastWindow, pixels: &[u32], x: i32, y: i32, width: i32, height: i32, alpha: u8, first_show: bool) {
     if !state.ensure_dib(width, height) {
         return;
@@ -1797,7 +1801,7 @@ mod tests {
         }
         let loud = synthesize_toast_sound(ToastSoundKind::GlassDing, false, 1.0).unwrap();
         let quiet = synthesize_toast_sound(ToastSoundKind::GlassDing, false, 0.2).unwrap();
-        let max_amp = |w: &[u8]| w[44..].chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]).abs()).max().unwrap_or(0);
+        let max_amp = |w: &[u8]| w[44..].as_chunks::<2>().0.iter().map(|&c| i16::from_le_bytes(c).abs()).max().unwrap_or(0);
         assert!(max_amp(&loud) > max_amp(&quiet) * 3);
     }
 

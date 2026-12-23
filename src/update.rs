@@ -24,8 +24,7 @@ pub struct Release {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(not(windows), allow(dead_code))] // the Flatpak has no network access
-#[allow(dead_code)]
+#[allow(dead_code)] // the Flatpak has no network access
 pub struct Installer {
     pub url: String,
     /// Lowercase hexadecimal.

@@ -79,7 +79,7 @@ fn downscale_bgra_to_rgba(
             continue;
         }
         let src_row = &src[row_off..];
-        for (dst_px, &sx) in dst_row.chunks_exact_mut(4).zip(&sx_bytes) {
+        for (dst_px, &sx) in dst_row.as_chunks_mut::<4>().0.iter_mut().zip(&sx_bytes) {
             if sx + 3 < src_row.len() {
                 dst_px[0] = src_row[sx + 2];
                 dst_px[1] = src_row[sx + 1];
@@ -172,6 +172,8 @@ unsafe fn open_source_reader(path: &Path) -> Result<(IMFSourceReader, u32, u32, 
 
 /// Persistent single-file Media Foundation reader for smooth 24–30 FPS Clip Editor playback & seeking.
 /// Dropping this struct closes `IMFSourceReader` and releases the Windows file handle immediately.
+pub type TimedFrame = (u32, u32, u64, Vec<u8>);
+
 pub struct PersistentClipReader {
     reader: IMFSourceReader,
     width: u32,
@@ -200,7 +202,7 @@ impl PersistentClipReader {
 
     /// Reads the next sequential frame paced to ~30 FPS (skipping pixel lock/downscale on intermediate
     /// frames closer than 28 ms apart on 60+ FPS sources). Returns `Ok(None)` at end of stream.
-    pub fn next_frame_paced(&mut self) -> Result<Option<(u32, u32, u64, Vec<u8>)>, String> {
+    pub fn next_frame_paced(&mut self) -> Result<Option<TimedFrame>, String> {
         let stream = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
         unsafe {
             for _ in 0..96 {

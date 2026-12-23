@@ -524,10 +524,10 @@ impl H264 {
                     EncoderPreset::Quality => (false, Some(100u32)),
                 };
                 // Low Latency (the default) leaves both exactly as before the Advanced tab existed.
-                if low_latency || opts.preset != EncoderPreset::LowLatency {
-                    if let Err(e) = codec.SetValue(&CODECAPI_AVLowLatencyMode, &VARIANT::from(low_latency)) {
-                        diag_log(opts.log_enabled, &format!("'{name}' rejected LowLatencyMode={low_latency}: {e}"));
-                    }
+                if (low_latency || opts.preset != EncoderPreset::LowLatency)
+                    && let Err(e) = codec.SetValue(&CODECAPI_AVLowLatencyMode, &VARIANT::from(low_latency))
+                {
+                    diag_log(opts.log_enabled, &format!("'{name}' rejected LowLatencyMode={low_latency}: {e}"));
                 }
                 if let Some(q) = quality_vs_speed {
                     set(&CODECAPI_AVEncCommonQualityVsSpeed, "QualityVsSpeed", q);

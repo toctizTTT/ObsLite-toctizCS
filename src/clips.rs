@@ -42,7 +42,9 @@ mod nonwin_clip {
         pub fn open(_path: &Path, _max_width: u32) -> Result<Self, String> {
             Err("Video frame preview is only implemented on Windows".into())
         }
-        pub fn next_frame_paced(&mut self) -> Result<Option<(u32, u32, u64, Vec<u8>)>, String> {
+        pub type TimedFrame = (u32, u32, u64, Vec<u8>);
+
+    pub fn next_frame_paced(&mut self) -> Result<Option<TimedFrame>, String> {
             Err("Video frame preview is only implemented on Windows".into())
         }
         pub fn seek_frame(&mut self, _target_ms: u64, _exact: bool) -> Result<(u32, u32, u64, Vec<u8>), String> {
@@ -958,9 +960,9 @@ impl ClipsState {
             .collect();
 
         match self.sort {
-            SortOrder::Newest => filtered.sort_by(|a, b| b.modified_secs.cmp(&a.modified_secs)),
-            SortOrder::Oldest => filtered.sort_by(|a, b| a.modified_secs.cmp(&b.modified_secs)),
-            SortOrder::Largest => filtered.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes)),
+            SortOrder::Newest => filtered.sort_by_key(|a| std::cmp::Reverse(a.modified_secs)),
+            SortOrder::Oldest => filtered.sort_by_key(|a| a.modified_secs),
+            SortOrder::Largest => filtered.sort_by_key(|a| std::cmp::Reverse(a.size_bytes)),
         }
 
         if filtered.is_empty() {
@@ -1006,8 +1008,8 @@ impl ClipsState {
             |ui, row_range| {
                 let mut visible_paths = HashSet::new();
                 let prefetch_end = (row_range.end + 1).min(total_rows);
-                for r in row_range.start..prefetch_end {
-                    for entry in &rows[r].1 {
+                for (_, row_entries) in rows.iter().take(prefetch_end).skip(row_range.start) {
+                    for entry in row_entries {
                         visible_paths.insert(entry.path.clone());
                     }
                 }
@@ -1026,8 +1028,8 @@ impl ClipsState {
                     ui.add_space(spacing);
                 }
                 // Prefetch thumbnails for +1 buffer row right below the visible viewport.
-                for r in row_range.end..prefetch_end {
-                    for entry in &rows[r].1 {
+                for (_, row_entries) in rows.iter().take(prefetch_end).skip(row_range.end) {
+                    for entry in row_entries {
                         self.request_thumbnail(entry, Some(&visible_paths));
                     }
                 }
@@ -1490,6 +1492,7 @@ impl ClipsState {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn delete_modal(
         &mut self,
         ctx: &egui::Context,

@@ -1059,6 +1059,7 @@ pub fn expand_toast_template(
 }
 
 #[derive(Clone, Debug)]
+#[allow(dead_code)]
 pub struct ToastRequest {
     pub title: String,
     pub detail: String,
@@ -2395,18 +2396,20 @@ mod tests {
 
     #[test]
     fn reset_advanced_restores_encoder_and_system_defaults_without_touching_video_tab() {
-        let mut c = Config::default();
-        c.fps = 120;
-        c.resolution = Resolution::P720;
-        c.encoder_preference = EncoderPreference::Nvenc;
-        c.video_bitrate_kbps = 18_000;
-        c.rate_control = RateControl::Cbr;
-        c.keyframe_interval_secs = 5;
-        c.encoder_preset = EncoderPreset::Quality;
-        c.audio_bitrate_kbps = 320;
-        c.process_priority = ProcessPriority::High;
-        c.auto_disable_preview_in_tray = false;
-        c.encoder_log = true;
+        let mut c = Config {
+            fps: 120,
+            resolution: Resolution::P720,
+            encoder_preference: EncoderPreference::Nvenc,
+            video_bitrate_kbps: 18_000,
+            rate_control: RateControl::Cbr,
+            keyframe_interval_secs: 5,
+            encoder_preset: EncoderPreset::Quality,
+            audio_bitrate_kbps: 320,
+            process_priority: ProcessPriority::High,
+            auto_disable_preview_in_tray: false,
+            encoder_log: true,
+            ..Default::default()
+        };
         c.reset_advanced();
         assert_eq!((c.fps, c.resolution), (120, Resolution::P720));
         assert_eq!(c.encoder_preference, EncoderPreference::Auto);
@@ -2464,8 +2467,7 @@ mod tests {
     #[test]
     fn replay_profiles_apply_detect_and_stay_within_ram_cap() {
         for profile in ReplayProfile::PRESETS {
-            let mut c = Config::default();
-            c.replay_prefix = "MyGame_".into();
+            let mut c = Config { replay_prefix: "MyGame_".into(), ..Default::default() };
             profile.apply_to(&mut c);
             assert_eq!(ReplayProfile::detect(&c), profile, "round-trip {profile:?}");
             assert_eq!(c.replay_prefix, "MyGame_", "personal prefix preserved");
