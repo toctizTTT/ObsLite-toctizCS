@@ -37,14 +37,14 @@ mod nonwin_clip {
         }
     }
 
+    pub type TimedFrame = (u32, u32, u64, Vec<u8>);
+
     pub struct PersistentClipReader;
     impl PersistentClipReader {
         pub fn open(_path: &Path, _max_width: u32) -> Result<Self, String> {
             Err("Video frame preview is only implemented on Windows".into())
         }
-        pub type TimedFrame = (u32, u32, u64, Vec<u8>);
-
-    pub fn next_frame_paced(&mut self) -> Result<Option<TimedFrame>, String> {
+        pub fn next_frame_paced(&mut self) -> Result<Option<TimedFrame>, String> {
             Err("Video frame preview is only implemented on Windows".into())
         }
         pub fn seek_frame(&mut self, _target_ms: u64, _exact: bool) -> Result<(u32, u32, u64, Vec<u8>), String> {
