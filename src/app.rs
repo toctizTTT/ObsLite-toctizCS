@@ -2229,6 +2229,15 @@ impl App {
         }
     }
 
+    fn toggle_capture_visibility(&mut self) {
+        self.config.hide_from_capture = !self.config.hide_from_capture;
+        if let Some(s) = &mut self.settings {
+            s.draft.hide_from_capture = self.config.hide_from_capture;
+        }
+        self.apply_capture_visibility();
+        self.save_changed_settings();
+    }
+
     // ------------------------------------------------------------------ main window
 
     fn menu_bar(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame) {
@@ -2315,6 +2324,32 @@ impl App {
                                 ui.label(RichText::new("Replay Buffer").small().strong().color(pal.text_main));
                             });
                         });
+                }
+                if cfg!(windows) {
+                    let hidden = self.config.hide_from_capture;
+                    let (fill, stroke, fg, label) = if hidden {
+                        (
+                            PILL_BTN,
+                            Stroke::new(1.0, CARD_BORDER),
+                            pal.text_sub,
+                            tr!("Oculto en captura", "Hidden in Capture"),
+                        )
+                    } else {
+                        (
+                            pal.accent_soft,
+                            Stroke::new(1.0, pal.accent),
+                            Color32::WHITE,
+                            tr!("Visible en captura", "Visible in Capture"),
+                        )
+                    };
+                    let tip = tr!(
+                        "Evita que la propia ventana de Obs Lite aparezca en la grabación o en la vista previa (Windows 10 2004+ / Windows 11).",
+                        "Excludes the Obs Lite window from screen captures and previews (requires Windows 10 2004+ / Windows 11)."
+                    );
+                    let resp = capture_visibility_pill(ui, hidden, label, fill, stroke, fg).on_hover_text(tip);
+                    if resp.clicked() {
+                        self.toggle_capture_visibility();
+                    }
                 }
             });
         });
@@ -4886,6 +4921,45 @@ fn paint_rail_icon(p: &egui::Painter, icon: RailIcon, c: egui::Pos2, s: f32, col
             }
         }
     }
+}
+
+fn capture_visibility_pill(
+    ui: &mut egui::Ui,
+    hidden: bool,
+    label: &str,
+    fill: Color32,
+    stroke: Stroke,
+    fg: Color32,
+) -> egui::Response {
+    let font = FontId::proportional(11.5);
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, fg);
+    let desired = vec2(24.0 + galley.size().x + 12.0, 20.0);
+    let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
+    let bg = if resp.hovered() && hidden { PILL_BTN_HOVER } else { fill };
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(10), bg);
+    p.rect_stroke(rect, CornerRadius::same(10), stroke, egui::StrokeKind::Inside);
+    let icon_c = pos2(rect.left() + 12.0, rect.center().y);
+    let s = Stroke::new(1.3, fg);
+    let rx = 5.5;
+    let ry = 3.2;
+    let mut top = Vec::with_capacity(9);
+    let mut bot = Vec::with_capacity(9);
+    for i in 0..=8 {
+        let t = (i as f32 / 8.0) * 2.0 - 1.0;
+        let x = icon_c.x + t * rx;
+        let y_off = (1.0 - t * t) * ry;
+        top.push(pos2(x, icon_c.y - y_off));
+        bot.push(pos2(x, icon_c.y + y_off));
+    }
+    p.add(egui::Shape::line(top, s));
+    p.add(egui::Shape::line(bot, s));
+    p.circle_filled(icon_c, 1.5, fg);
+    if hidden {
+        p.line_segment([pos2(icon_c.x - 4.5, icon_c.y + 4.0), pos2(icon_c.x + 4.5, icon_c.y - 4.0)], Stroke::new(1.5, fg));
+    }
+    p.galley(pos2(rect.left() + 21.0, rect.center().y - galley.size().y * 0.5), galley, fg);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// Square button with a drawn icon (the pause button next to tr!("Detener Grabación", "Stop Recording")).
@@ -7554,5 +7628,18 @@ mod tests {
             }
         }
         i18n::set(Language::Spanish);
+    }
+
+    #[test]
+    fn toggle_capture_visibility_flips_config_and_syncs_open_dialog() {
+        let mut app = test_app();
+        app.open_settings();
+        let initial = app.config.hide_from_capture;
+        app.toggle_capture_visibility();
+        assert_eq!(app.config.hide_from_capture, !initial);
+        assert_eq!(app.settings.as_ref().unwrap().draft.hide_from_capture, !initial);
+        app.toggle_capture_visibility();
+        assert_eq!(app.config.hide_from_capture, initial);
+        assert_eq!(app.settings.as_ref().unwrap().draft.hide_from_capture, initial);
     }
 }

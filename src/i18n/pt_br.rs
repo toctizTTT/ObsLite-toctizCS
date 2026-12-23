@@ -390,4 +390,6 @@ pub const TEXT: &[(&str, &str)] = &[
     ("Theme", "Tema"),
     ("Glass Blur", "Desfoque de vidro"),
     ("Blurs your custom background behind glass panels. Uncheck on entry iGPUs for maximum FPS.", "Desfoca seu plano de fundo personalizado atrás dos painéis de vidro. Desmarque em iGPUs simples para obter FPS máximo."),
+    ("Hidden in Capture", "Oculto na captura"),
+    ("Visible in Capture", "Visível na captura"),
 ];

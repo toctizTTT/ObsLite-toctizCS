@@ -390,4 +390,6 @@ pub const TEXT: &[(&str, &str)] = &[
     ("Theme", "主題"),
     ("Glass Blur", "玻璃模糊"),
     ("Blurs your custom background behind glass panels. Uncheck on entry iGPUs for maximum FPS.", "在玻璃面板後模糊您的自訂背景圖。在入門內顯上取消勾選可獲得最高 FPS。"),
+    ("Hidden in Capture", "錄製時隱藏"),
+    ("Visible in Capture", "錄製時可見"),
 ];

@@ -390,4 +390,6 @@ pub const TEXT: &[(&str, &str)] = &[
     ("Theme", "Design"),
     ("Glass Blur", "Glas-Weichzeichner"),
     ("Blurs your custom background behind glass panels. Uncheck on entry iGPUs for maximum FPS.", "Zeichnet deinen eigenen Hintergrund hinter den Glaskarten weich. Auf schwachen iGPUs für maximale FPS deaktivieren."),
+    ("Hidden in Capture", "In Aufnahme verborgen"),
+    ("Visible in Capture", "In Aufnahme sichtbar"),
 ];

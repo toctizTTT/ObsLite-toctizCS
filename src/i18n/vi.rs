@@ -390,4 +390,6 @@ pub const TEXT: &[(&str, &str)] = &[
     ("Theme", "Theme giao diện"),
     ("Glass Blur", "Làm mờ kính (Blur)"),
     ("Blurs your custom background behind glass panels. Uncheck on entry iGPUs for maximum FPS.", "Làm mờ ảnh nền phía sau các khung kính. Bỏ chọn trên iGPU yếu để giữ FPS tối đa."),
+    ("Hidden in Capture", "Đang ẩn khỏi quay"),
+    ("Visible in Capture", "Đang hiện khi quay"),
 ];
