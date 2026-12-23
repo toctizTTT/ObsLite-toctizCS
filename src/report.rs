@@ -19,7 +19,7 @@ fn install() -> &'static str {
 
 fn issue_url(version: &str, install: &str, system: &str) -> String {
     format!(
-        "https://github.com/25Dark25/ObsLite/issues/new?template=bug_report.yml&version={}&install={}&system={}",
+        "https://github.com/toctizTTT/ObsLite-toctizCS/issues/new?template=bug_report.yml&version={}&install={}&system={}",
         encode(version),
         encode(install),
         encode(system)
@@ -48,7 +48,7 @@ mod tests {
         let url = issue_url("0.9.11", "Windows installer (MSI)", "Windows 11 24H2 (build 26100), Intel UHD + NVIDIA RTX 4060");
         assert_eq!(
             url,
-            "https://github.com/25Dark25/ObsLite/issues/new?template=bug_report.yml&version=0.9.11\
+            "https://github.com/toctizTTT/ObsLite-toctizCS/issues/new?template=bug_report.yml&version=0.9.11\
              &install=Windows%20installer%20%28MSI%29\
              &system=Windows%2011%2024H2%20%28build%2026100%29%2C%20Intel%20UHD%20%2B%20NVIDIA%20RTX%204060"
         );

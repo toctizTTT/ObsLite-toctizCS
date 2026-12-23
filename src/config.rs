@@ -338,6 +338,7 @@ pub enum ToastCorner {
     BottomRight,
 }
 
+#[allow(dead_code)]
 impl ToastCorner {
     pub const ALL: [Self; 4] = [Self::TopLeft, Self::TopRight, Self::BottomLeft, Self::BottomRight];
 
@@ -349,6 +350,722 @@ impl ToastCorner {
             Self::BottomRight => tr!("Abajo derecha", "Bottom Right"),
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub enum ToastPreset {
+    #[default]
+    SpatialGlass,
+    SteamPill,
+    MinimalBar,
+    ImageCard,
+    CyberDark,
+}
+
+impl ToastPreset {
+    pub const ALL: [Self; 5] = [Self::SpatialGlass, Self::SteamPill, Self::MinimalBar, Self::ImageCard, Self::CyberDark];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::SpatialGlass => "Spatial Glass",
+            Self::SteamPill => "Steam Pill",
+            Self::MinimalBar => tr!("Barra mínima", "Minimal Bar"),
+            Self::ImageCard => tr!("Tarjeta con imagen", "Image Card"),
+            Self::CyberDark => "Cyber Dark",
+        }
+    }
+
+    pub fn apply(&self, cfg: &mut ToastConfig) {
+        let base = ToastConfig {
+            enabled: cfg.enabled,
+            on_replay: cfg.on_replay,
+            on_screenshot: cfg.on_screenshot,
+            on_recording: cfg.on_recording,
+            on_error: cfg.on_error,
+            exclude_from_capture: cfg.exclude_from_capture,
+            position: cfg.position,
+            monitor: cfg.monitor,
+            margin_x: cfg.margin_x,
+            margin_y: cfg.margin_y,
+            bg_image: cfg.bg_image.clone(),
+            logo_image: cfg.logo_image.clone(),
+            font_family: cfg.font_family.clone(),
+            font_file: cfg.font_file.clone(),
+            sound_success_file: cfg.sound_success_file.clone(),
+            sound_error_file: cfg.sound_error_file.clone(),
+            sound_volume: cfg.sound_volume,
+            ..ToastConfig::default()
+        };
+        *cfg = match self {
+            Self::SpatialGlass => ToastConfig {
+                layout: ToastLayout::CompactCard,
+                corner_radius: 14,
+                bg_kind: ToastBgKind::MatchAppTheme,
+                bg_opacity: 0.90,
+                blur: true,
+                border_width: 1,
+                border_opacity: 0.18,
+                specular_top: true,
+                accent_bar: ToastAccentBar::None,
+                logo_source: ToastLogoSource::AppIcon,
+                logo_shape: ToastLogoShape::Circle,
+                logo_side: ToastLogoSide::Left,
+                logo_size: 20,
+                animation: ToastAnimation::Slide,
+                show_progress_bar: false,
+                sound_success: ToastSoundKind::GlassDing,
+                ..base
+            },
+            Self::SteamPill => ToastConfig {
+                layout: ToastLayout::BannerLeft,
+                min_width: 310,
+                max_width: 440,
+                corner_radius: 8,
+                padding_x: 14,
+                padding_y: 12,
+                bg_kind: ToastBgKind::Gradient,
+                bg_color: [23, 27, 34],
+                bg_color_2: [32, 39, 51],
+                gradient_angle: 160,
+                bg_opacity: 0.96,
+                blur: false,
+                border_width: 1,
+                border_color: [102, 192, 244],
+                border_opacity: 0.35,
+                specular_top: true,
+                accent_bar: ToastAccentBar::Left,
+                accent_color: [102, 192, 244],
+                logo_source: ToastLogoSource::AppIcon,
+                logo_shape: ToastLogoShape::Rounded,
+                logo_side: ToastLogoSide::Left,
+                logo_size: 36,
+                show_brand: true,
+                brand_text: "ACHIEVEMENT UNLOCKED".to_owned(),
+                animation: ToastAnimation::Slide,
+                show_progress_bar: false,
+                sound_success: ToastSoundKind::Chime,
+                ..base
+            },
+            Self::MinimalBar => ToastConfig {
+                layout: ToastLayout::MinimalSingleLine,
+                min_width: 240,
+                max_width: 420,
+                corner_radius: 10,
+                padding_x: 14,
+                padding_y: 8,
+                bg_kind: ToastBgKind::Solid,
+                bg_color: [16, 17, 22],
+                bg_opacity: 0.94,
+                blur: false,
+                border_width: 1,
+                border_opacity: 0.14,
+                specular_top: false,
+                accent_bar: ToastAccentBar::BottomProgress,
+                accent_color: [79, 139, 255],
+                logo_source: ToastLogoSource::Monogram,
+                logo_shape: ToastLogoShape::Circle,
+                logo_side: ToastLogoSide::Left,
+                logo_size: 18,
+                show_brand: false,
+                show_detail: true,
+                animation: ToastAnimation::Fade,
+                enter_ms: 150,
+                exit_ms: 160,
+                show_progress_bar: true,
+                sound_success: ToastSoundKind::CrispClick,
+                ..base
+            },
+            Self::ImageCard => ToastConfig {
+                layout: ToastLayout::CompactCard,
+                min_width: 320,
+                max_width: 460,
+                corner_radius: 16,
+                padding_x: 18,
+                padding_y: 13,
+                bg_kind: if base.bg_image.is_some() { ToastBgKind::CustomImage } else { ToastBgKind::Gradient },
+                bg_color: [28, 22, 46],
+                bg_color_2: [18, 34, 58],
+                gradient_angle: 135,
+                bg_opacity: 0.94,
+                bg_image_dim: 0.52,
+                bg_image_blur: 2.0,
+                blur: false,
+                border_width: 1,
+                border_opacity: 0.24,
+                specular_top: true,
+                accent_bar: ToastAccentBar::BottomProgress,
+                accent_color: [145, 110, 255],
+                logo_source: ToastLogoSource::AppIcon,
+                logo_shape: ToastLogoShape::Circle,
+                logo_side: ToastLogoSide::Left,
+                logo_size: 24,
+                animation: ToastAnimation::Pop,
+                show_progress_bar: true,
+                sound_success: ToastSoundKind::SoftPop,
+                ..base
+            },
+            Self::CyberDark => ToastConfig {
+                layout: ToastLayout::CompactCard,
+                min_width: 300,
+                max_width: 450,
+                corner_radius: 4,
+                padding_x: 16,
+                padding_y: 11,
+                bg_kind: ToastBgKind::Gradient,
+                bg_color: [10, 14, 22],
+                bg_color_2: [18, 25, 38],
+                gradient_angle: 120,
+                bg_opacity: 0.97,
+                blur: false,
+                border_width: 2,
+                border_color: [40, 215, 229],
+                border_opacity: 0.72,
+                specular_top: false,
+                accent_bar: ToastAccentBar::Top,
+                accent_color: [40, 215, 229],
+                brand_color: [40, 215, 229],
+                logo_source: ToastLogoSource::AppIcon,
+                logo_shape: ToastLogoShape::Square,
+                logo_side: ToastLogoSide::Left,
+                logo_size: 22,
+                animation: ToastAnimation::Bounce,
+                enter_ms: 260,
+                show_progress_bar: true,
+                sound_success: ToastSoundKind::SciFiPing,
+                ..base
+            },
+        }
+        .clamped();
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub enum ToastLayout {
+    #[default]
+    CompactCard,
+    BannerLeft,
+    MinimalSingleLine,
+}
+
+impl ToastLayout {
+    pub const ALL: [Self; 3] = [Self::CompactCard, Self::BannerLeft, Self::MinimalSingleLine];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::CompactCard => tr!("Tarjeta compacta", "Compact Card"),
+            Self::BannerLeft => tr!("Banner lateral", "Banner Left"),
+            Self::MinimalSingleLine => tr!("Una línea", "Single Line"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub enum ToastPosition {
+    TopLeft,
+    TopCenter,
+    #[default]
+    TopRight,
+    BottomLeft,
+    BottomCenter,
+    BottomRight,
+}
+
+impl ToastPosition {
+    pub const ALL: [Self; 6] = [
+        Self::TopLeft,
+        Self::TopCenter,
+        Self::TopRight,
+        Self::BottomLeft,
+        Self::BottomCenter,
+        Self::BottomRight,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::TopLeft => tr!("Arriba izquierda", "Top Left"),
+            Self::TopCenter => tr!("Arriba centro", "Top Center"),
+            Self::TopRight => tr!("Arriba derecha", "Top Right"),
+            Self::BottomLeft => tr!("Abajo izquierda", "Bottom Left"),
+            Self::BottomCenter => tr!("Abajo centro", "Bottom Center"),
+            Self::BottomRight => tr!("Abajo derecha", "Bottom Right"),
+        }
+    }
+
+    pub fn from_corner(corner: ToastCorner) -> Self {
+        match corner {
+            ToastCorner::TopLeft => Self::TopLeft,
+            ToastCorner::TopRight => Self::TopRight,
+            ToastCorner::BottomLeft => Self::BottomLeft,
+            ToastCorner::BottomRight => Self::BottomRight,
+        }
+    }
+
+    pub fn nearest_corner(self) -> ToastCorner {
+        match self {
+            Self::TopLeft => ToastCorner::TopLeft,
+            Self::TopCenter | Self::TopRight => ToastCorner::TopRight,
+            Self::BottomLeft => ToastCorner::BottomLeft,
+            Self::BottomCenter | Self::BottomRight => ToastCorner::BottomRight,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub enum ToastMonitor {
+    #[default]
+    FollowCursor,
+    Primary,
+}
+
+impl ToastMonitor {
+    pub const ALL: [Self; 2] = [Self::FollowCursor, Self::Primary];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::FollowCursor => tr!("Seguir al cursor", "Follow Cursor"),
+            Self::Primary => tr!("Monitor principal", "Primary Monitor"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub enum ToastBgKind {
+    #[default]
+    Solid,
+    Gradient,
+    CustomImage,
+    MatchAppTheme,
+}
+
+impl ToastBgKind {
+    pub const ALL: [Self; 4] = [Self::Solid, Self::Gradient, Self::CustomImage, Self::MatchAppTheme];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Solid => tr!("Color sólido", "Solid Color"),
+            Self::Gradient => tr!("Degradado", "Gradient"),
+            Self::CustomImage => tr!("Imagen personalizada", "Custom Image"),
+            Self::MatchAppTheme => tr!("Seguir tema de la app", "Match App Theme"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub enum ToastAccentBar {
+    #[default]
+    None,
+    Left,
+    Top,
+    BottomProgress,
+}
+
+impl ToastAccentBar {
+    pub const ALL: [Self; 4] = [Self::None, Self::Left, Self::Top, Self::BottomProgress];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => tr!("Ninguna", "None"),
+            Self::Left => tr!("Barra izquierda", "Left Strip"),
+            Self::Top => tr!("Barra superior", "Top Strip"),
+            Self::BottomProgress => tr!("Barra inferior", "Bottom Progress"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub enum ToastLogoSource {
+    #[default]
+    AppIcon,
+    CustomImage,
+    Monogram,
+    None,
+}
+
+impl ToastLogoSource {
+    pub const ALL: [Self; 4] = [Self::AppIcon, Self::CustomImage, Self::Monogram, Self::None];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::AppIcon => tr!("Icono de la app", "App Icon"),
+            Self::CustomImage => tr!("Imagen personalizada", "Custom Image"),
+            Self::Monogram => tr!("Monograma (1-2 letras)", "Monogram (1-2 chars)"),
+            Self::None => tr!("Sin logo", "No Logo"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub enum ToastLogoShape {
+    #[default]
+    Circle,
+    Rounded,
+    Square,
+    Original,
+}
+
+impl ToastLogoShape {
+    pub const ALL: [Self; 4] = [Self::Circle, Self::Rounded, Self::Square, Self::Original];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Circle => tr!("Círculo", "Circle"),
+            Self::Rounded => tr!("Redondeado", "Rounded"),
+            Self::Square => tr!("Cuadrado", "Square"),
+            Self::Original => tr!("Original", "Original"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub enum ToastLogoSide {
+    #[default]
+    Left,
+    Right,
+}
+
+impl ToastLogoSide {
+    pub const ALL: [Self; 2] = [Self::Left, Self::Right];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Left => tr!("Izquierda", "Left"),
+            Self::Right => tr!("Derecha", "Right"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub enum ToastAnimation {
+    None,
+    Fade,
+    #[default]
+    Slide,
+    Pop,
+    Bounce,
+}
+
+impl ToastAnimation {
+    pub const ALL: [Self; 5] = [Self::None, Self::Fade, Self::Slide, Self::Pop, Self::Bounce];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => tr!("Ninguna", "None"),
+            Self::Fade => tr!("Desvanecer", "Fade"),
+            Self::Slide => tr!("Deslizar", "Slide"),
+            Self::Pop => "Pop",
+            Self::Bounce => tr!("Rebote", "Bounce"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub enum ToastSoundKind {
+    #[default]
+    Off,
+    GlassDing,
+    SoftPop,
+    Chime,
+    SciFiPing,
+    CrispClick,
+    WindowsSystem,
+    CustomFile,
+}
+
+impl ToastSoundKind {
+    pub const ALL: [Self; 8] = [
+        Self::Off,
+        Self::GlassDing,
+        Self::SoftPop,
+        Self::Chime,
+        Self::SciFiPing,
+        Self::CrispClick,
+        Self::WindowsSystem,
+        Self::CustomFile,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => tr!("Silencio", "Off"),
+            Self::GlassDing => "Glass Ding",
+            Self::SoftPop => "Soft Pop",
+            Self::Chime => "Chime",
+            Self::SciFiPing => "Sci-Fi Ping",
+            Self::CrispClick => "Crisp Click",
+            Self::WindowsSystem => tr!("Sonido de Windows", "Windows System"),
+            Self::CustomFile => tr!("Archivo de audio…", "Custom Audio File…"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub enum ToastFontWeight {
+    Regular,
+    #[default]
+    SemiBold,
+    Bold,
+}
+
+impl ToastFontWeight {
+    pub const ALL: [Self; 3] = [Self::Regular, Self::SemiBold, Self::Bold];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Regular => tr!("Normal", "Regular"),
+            Self::SemiBold => "SemiBold",
+            Self::Bold => tr!("Negrita", "Bold"),
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ToastConfig {
+    pub enabled: bool,
+    pub on_replay: bool,
+    pub on_screenshot: bool,
+    pub on_recording: bool,
+    pub on_error: bool,
+    pub exclude_from_capture: bool,
+
+    pub layout: ToastLayout,
+    pub position: ToastPosition,
+    pub monitor: ToastMonitor,
+    pub margin_x: i32,
+    pub margin_y: i32,
+    pub min_width: u32,
+    pub max_width: u32,
+    pub scale: f32,
+    pub corner_radius: u8,
+    pub padding_x: u8,
+    pub padding_y: u8,
+
+    pub bg_kind: ToastBgKind,
+    pub bg_color: [u8; 3],
+    pub bg_color_2: [u8; 3],
+    pub gradient_angle: u16,
+    pub bg_opacity: f32,
+    pub blur: bool,
+    pub bg_image: Option<PathBuf>,
+    pub bg_image_mode: BackgroundMode,
+    pub bg_image_dim: f32,
+    pub bg_image_blur: f32,
+    pub border_width: u8,
+    pub border_color: [u8; 3],
+    pub border_opacity: f32,
+    pub error_border_color: [u8; 3],
+    pub specular_top: bool,
+    pub accent_bar: ToastAccentBar,
+    pub accent_color: [u8; 3],
+    pub error_accent_color: [u8; 3],
+
+    pub logo_source: ToastLogoSource,
+    pub logo_image: Option<PathBuf>,
+    pub logo_monogram: String,
+    pub logo_shape: ToastLogoShape,
+    pub logo_side: ToastLogoSide,
+    pub logo_size: u8,
+
+    pub font_family: String,
+    pub font_file: Option<PathBuf>,
+    pub brand_size: u8,
+    pub title_size: u8,
+    pub detail_size: u8,
+    pub title_weight: ToastFontWeight,
+    pub italic_detail: bool,
+    pub brand_color: [u8; 3],
+    pub title_color: [u8; 3],
+    pub detail_color: [u8; 3],
+    pub time_color: [u8; 3],
+    pub error_title_color: [u8; 3],
+
+    pub show_brand: bool,
+    pub brand_text: String,
+    pub show_time: bool,
+    pub time_template: String,
+    pub show_detail: bool,
+    pub title_replay_template: String,
+    pub detail_replay_template: String,
+
+    pub animation: ToastAnimation,
+    pub enter_ms: u32,
+    pub duration_ms: u32,
+    pub exit_ms: u32,
+    pub show_progress_bar: bool,
+
+    pub sound_success: ToastSoundKind,
+    pub sound_success_file: Option<PathBuf>,
+    pub sound_error: ToastSoundKind,
+    pub sound_error_file: Option<PathBuf>,
+    pub sound_volume: f32,
+}
+
+impl Default for ToastConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            on_replay: true,
+            on_screenshot: true,
+            on_recording: true,
+            on_error: true,
+            exclude_from_capture: true,
+
+            layout: ToastLayout::CompactCard,
+            position: ToastPosition::TopRight,
+            monitor: ToastMonitor::FollowCursor,
+            margin_x: 20,
+            margin_y: 20,
+            min_width: 290,
+            max_width: 440,
+            scale: 1.0,
+            corner_radius: 12,
+            padding_x: 16,
+            padding_y: 11,
+
+            bg_kind: ToastBgKind::Solid,
+            bg_color: [18, 17, 29],
+            bg_color_2: [30, 26, 48],
+            gradient_angle: 135,
+            bg_opacity: 0.90,
+            blur: true,
+            bg_image: None,
+            bg_image_mode: BackgroundMode::Fill,
+            bg_image_dim: 0.45,
+            bg_image_blur: 0.0,
+            border_width: 1,
+            border_color: [255, 255, 255],
+            border_opacity: 0.16,
+            error_border_color: [227, 59, 87],
+            specular_top: true,
+            accent_bar: ToastAccentBar::None,
+            accent_color: [79, 139, 255],
+            error_accent_color: [227, 59, 87],
+
+            logo_source: ToastLogoSource::AppIcon,
+            logo_image: None,
+            logo_monogram: "OL".to_owned(),
+            logo_shape: ToastLogoShape::Circle,
+            logo_side: ToastLogoSide::Left,
+            logo_size: 20,
+
+            font_family: "Segoe UI".to_owned(),
+            font_file: None,
+            brand_size: 12,
+            title_size: 13,
+            detail_size: 12,
+            title_weight: ToastFontWeight::SemiBold,
+            italic_detail: false,
+            brand_color: [170, 166, 190],
+            title_color: [248, 250, 254],
+            detail_color: [176, 180, 196],
+            time_color: [154, 158, 174],
+            error_title_color: [255, 146, 162],
+
+            show_brand: true,
+            brand_text: "OBS LITE".to_owned(),
+            show_time: true,
+            time_template: "{now}".to_owned(),
+            show_detail: true,
+            title_replay_template: String::new(),
+            detail_replay_template: "{file}".to_owned(),
+
+            animation: ToastAnimation::Slide,
+            enter_ms: 200,
+            duration_ms: 2500,
+            exit_ms: 220,
+            show_progress_bar: false,
+
+            sound_success: ToastSoundKind::Off,
+            sound_success_file: None,
+            sound_error: ToastSoundKind::Off,
+            sound_error_file: None,
+            sound_volume: 0.65,
+        }
+    }
+}
+
+impl ToastConfig {
+    pub fn clamped(mut self) -> Self {
+        let clamp_f = |v: f32, lo: f32, hi: f32, fallback: f32| {
+            if v.is_finite() { v.clamp(lo, hi) } else { fallback }
+        };
+        self.margin_x = self.margin_x.clamp(0, 200);
+        self.margin_y = self.margin_y.clamp(0, 200);
+        self.min_width = self.min_width.clamp(220, 520);
+        self.max_width = self.max_width.clamp(self.min_width.max(260), 640);
+        self.scale = clamp_f(self.scale, 0.75, 1.50, 1.0);
+        self.corner_radius = self.corner_radius.min(28);
+        self.padding_x = self.padding_x.clamp(8, 28);
+        self.padding_y = self.padding_y.clamp(6, 22);
+
+        self.gradient_angle = self.gradient_angle.min(360);
+        self.bg_opacity = clamp_f(self.bg_opacity, 0.15, 1.0, 0.90);
+        self.bg_image_dim = clamp_f(self.bg_image_dim, 0.0, 0.95, 0.45);
+        self.bg_image_blur = clamp_f(self.bg_image_blur, 0.0, 16.0, 0.0);
+        self.border_width = self.border_width.min(4);
+        self.border_opacity = clamp_f(self.border_opacity, 0.0, 1.0, 0.16);
+
+        self.logo_monogram = self.logo_monogram.trim().chars().take(2).collect();
+        if self.logo_monogram.is_empty() {
+            self.logo_monogram = "OL".to_owned();
+        }
+        self.logo_size = self.logo_size.clamp(16, 48);
+
+        if self.font_family.trim().is_empty() {
+            self.font_family = "Segoe UI".to_owned();
+        }
+        self.brand_size = self.brand_size.clamp(9, 22);
+        self.title_size = self.title_size.clamp(10, 26);
+        self.detail_size = self.detail_size.clamp(9, 22);
+
+        self.enter_ms = self.enter_ms.clamp(80, 600);
+        self.duration_ms = self.duration_ms.clamp(500, 10_000);
+        self.exit_ms = self.exit_ms.clamp(80, 600);
+        self.sound_volume = clamp_f(self.sound_volume, 0.0, 1.0, 0.65);
+
+        for opt in [&mut self.bg_image, &mut self.logo_image, &mut self.font_file, &mut self.sound_success_file, &mut self.sound_error_file] {
+            if opt.as_ref().is_some_and(|p| p.as_os_str().is_empty() || !p.is_absolute()) {
+                *opt = None;
+            }
+        }
+        self
+    }
+
+    pub fn to_pretty_json(&self) -> Result<String, String> {
+        serde_json::to_string_pretty(self).map_err(|e| e.to_string())
+    }
+
+    pub fn from_json(json: &str) -> Result<Self, String> {
+        let parsed: Self = serde_json::from_str(json.trim_start_matches('\u{feff}')).map_err(|e| e.to_string())?;
+        Ok(parsed.clamped())
+    }
+}
+
+pub fn expand_toast_template(
+    template: &str,
+    now_label: &str,
+    clock_hhmm: &str,
+    file: &str,
+    duration: &str,
+    size: &str,
+    folder: &str,
+) -> String {
+    template
+        .replace("{now}", now_label)
+        .replace("{clock}", clock_hhmm)
+        .replace("{file}", file)
+        .replace("{duration}", duration)
+        .replace("{size}", size)
+        .replace("{folder}", folder)
+}
+
+#[derive(Clone, Debug)]
+pub struct ToastRequest {
+    pub title: String,
+    pub detail: String,
+    pub time_label: String,
+    pub is_error: bool,
+    pub config: ToastConfig,
+    pub app_theme: ThemePreset,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
@@ -762,6 +1479,9 @@ pub struct Config {
     pub replay_toast_corner: ToastCorner,
     /// Auto-hide time for the replay toast, in milliseconds.
     pub replay_toast_duration_ms: u32,
+    /// Full custom Win32 Pop-up styling, layout, font, animation, and audio settings.
+    #[serde(default)]
+    pub toast: ToastConfig,
     /// Optional quick-save duration in seconds (`0` saves the full buffer).
     pub replay_quick_save_seconds: u32,
     /// Minimum free disk space (MB) required before saving a replay (`0` disables check).
@@ -862,6 +1582,7 @@ impl Default for Config {
             replay_toast_blur: true,
             replay_toast_corner: ToastCorner::TopRight,
             replay_toast_duration_ms: 2500,
+            toast: ToastConfig::default(),
             replay_quick_save_seconds: 0,
             replay_low_disk_guard_mb: 1024,
             favorite_clips: Vec::new(),
@@ -991,7 +1712,11 @@ impl Config {
         self.replay_seconds = self.replay_seconds.clamp(10, 900);
         self.replay_max_ram_mb = self.replay_max_ram_mb.clamp(64, 8192);
         self.replay_prefix = sanitize_replay_prefix(&self.replay_prefix);
-        self.replay_toast_duration_ms = self.replay_toast_duration_ms.clamp(500, 10_000);
+        self.toast = self.toast.clone().clamped();
+        self.replay_toast_enabled = self.toast.enabled;
+        self.replay_toast_blur = self.toast.blur;
+        self.replay_toast_corner = self.toast.position.nearest_corner();
+        self.replay_toast_duration_ms = self.toast.duration_ms;
         if self.replay_quick_save_seconds != 0 {
             self.replay_quick_save_seconds = self.replay_quick_save_seconds.clamp(5, self.replay_seconds);
         }
@@ -1041,12 +1766,19 @@ impl Config {
     /// exit, the recording to repair included.
     fn parse(json: &str) -> Option<Self> {
         let serde_json::Value::Object(fields) = serde_json::from_str(json.trim_start_matches('\u{feff}')).ok()? else { return None };
+        let has_toast = fields.contains_key("toast");
         let reads = |key: &String, value: &serde_json::Value| {
             let alone = serde_json::Map::from_iter([(key.clone(), value.clone())]);
             serde_json::from_value::<Self>(serde_json::Value::Object(alone)).is_ok()
         };
         let readable = fields.into_iter().filter(|(key, value)| reads(key, value));
         let mut config: Self = serde_json::from_value(serde_json::Value::Object(readable.collect())).ok()?;
+        if !has_toast {
+            config.toast.enabled = config.replay_toast_enabled;
+            config.toast.blur = config.replay_toast_blur;
+            config.toast.position = ToastPosition::from_corner(config.replay_toast_corner);
+            config.toast.duration_ms = config.replay_toast_duration_ms;
+        }
         if let Some(path) = config.last_recording.take() {
             config.recording_started(path);
         }
@@ -1772,13 +2504,63 @@ mod tests {
         assert_eq!(partial.fps, 60);
 
         for preset in ThemePreset::ALL {
-            let mut c = Config::default();
-            c.theme = preset;
-            c.glass_blur = false;
+            let c = Config { theme: preset, glass_blur: false, ..Config::default() };
             let json = serde_json::to_string(&c).unwrap();
             let back = Config::parse(&json).unwrap().within_range();
             assert_eq!(back.theme, preset);
             assert!(!back.glass_blur);
         }
+    }
+
+    #[test]
+    fn toast_config_clamping_legacy_compat_presets_and_templates() {
+        // Legacy JSON missing `toast` inherits old `replay_toast_*` flags cleanly.
+        let legacy = Config::parse(
+            r#"{"replay_toast_enabled": false, "replay_toast_blur": false, "replay_toast_corner": "BottomLeft", "replay_toast_duration_ms": 4200}"#,
+        )
+        .unwrap()
+        .within_range();
+        assert!(!legacy.toast.enabled);
+        assert!(!legacy.toast.blur);
+        assert_eq!(legacy.toast.position, ToastPosition::BottomLeft);
+        assert_eq!(legacy.toast.duration_ms, 4200);
+
+        // Out-of-bounds values clamp safely without panic.
+        let bad = Config::parse(
+            r#"{"toast":{"margin_x":9999,"margin_y":-5,"min_width":10,"max_width":9000,"scale":9.0,"corner_radius":99,"bg_opacity":0.01,"duration_ms":10,"sound_volume":5.0,"logo_monogram":"WXYZ"}}"#,
+        )
+        .unwrap()
+        .within_range();
+        assert_eq!(bad.toast.margin_x, 200);
+        assert_eq!(bad.toast.margin_y, 0);
+        assert_eq!(bad.toast.min_width, 220);
+        assert_eq!(bad.toast.max_width, 640);
+        assert!((bad.toast.scale - 1.50).abs() < 1e-4);
+        assert_eq!(bad.toast.corner_radius, 28);
+        assert!((bad.toast.bg_opacity - 0.15).abs() < 1e-4);
+        assert_eq!(bad.toast.duration_ms, 500);
+        assert!((bad.toast.sound_volume - 1.0).abs() < 1e-4);
+        assert_eq!(bad.toast.logo_monogram, "WX");
+
+        // All 5 presets round-trip through JSON export/import cleanly.
+        for preset in ToastPreset::ALL {
+            let mut tc = ToastConfig::default();
+            preset.apply(&mut tc);
+            let json = tc.to_pretty_json().unwrap();
+            let restored = ToastConfig::from_json(&json).unwrap();
+            assert_eq!(restored, tc);
+        }
+
+        // Template variable expansion covers all tokens.
+        let expanded = expand_toast_template(
+            "{file} | {duration} | {size} | {clock} | {now} | {folder}",
+            "now",
+            "02:15",
+            "Replay_01.mp4",
+            "12.5s",
+            "8.4 MB",
+            "Clips",
+        );
+        assert_eq!(expanded, "Replay_01.mp4 | 12.5s | 8.4 MB | 02:15 | now | Clips");
     }
 }

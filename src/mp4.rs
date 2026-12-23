@@ -1131,10 +1131,22 @@ pub fn trim_mp4(src: &Path, dst: &Path, start_ms: u64, end_ms: u64) -> Result<Cl
         let _ = std::fs::remove_file(&tmp);
         return Err(format!("write trimmed MP4: {e}"));
     }
-    if dst.exists() {
-        let _ = std::fs::remove_file(dst);
+    let mut rename_err = None;
+    for attempt in 0..3 {
+        match std::fs::rename(&tmp, dst) {
+            Ok(()) => {
+                rename_err = None;
+                break;
+            }
+            Err(e) => {
+                rename_err = Some(e);
+                if attempt < 2 {
+                    std::thread::sleep(std::time::Duration::from_millis(30));
+                }
+            }
+        }
     }
-    if let Err(e) = std::fs::rename(&tmp, dst) {
+    if let Some(e) = rename_err {
         let _ = std::fs::remove_file(&tmp);
         return Err(format!("finalize trimmed MP4: {e}"));
     }
@@ -1760,7 +1772,7 @@ pub(crate) mod tests {
         let moov_size = u32::from_be_bytes(out_bytes[moov_start..moov_start + 4].try_into().unwrap()) as usize;
         let moov = parse(&out_bytes[moov_start + 8..moov_start + moov_size]).unwrap();
         let mut traks = moov.iter().filter_map(|n| match n {
-            Node::Container(k, c) if k == b"trak" => Some(c.as_slice()),
+            Node::Container([b't', b'r', b'a', b'k'], c) => Some(c.as_slice()),
             _ => None,
         });
         let read_v = read_back(&out_bytes, traks.next().unwrap());

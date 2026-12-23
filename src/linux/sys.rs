@@ -145,15 +145,13 @@ pub fn set_process_priority(_priority: crate::config::ProcessPriority) -> Result
     Ok(())
 }
 
-pub fn replay_toast(
-    _title: &str,
-    _detail: &str,
-    _now_label: &str,
-    _is_error: bool,
-    _corner: crate::config::ToastCorner,
-    _duration_ms: u32,
-    _blur: bool,
-) {}
+pub fn replay_toast(_req: &crate::config::ToastRequest) {}
+
+pub fn list_installed_fonts() -> Vec<String> {
+    vec!["Sans".into(), "Serif".into(), "Monospace".into()]
+}
+
+pub fn preview_toast_sound(_kind: crate::config::ToastSoundKind, _file: Option<&Path>, _volume: f32, _is_error: bool) {}
 
 pub fn open_file(path: &Path) {
     open_folder(path);

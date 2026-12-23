@@ -307,7 +307,7 @@ pub fn paint_glass_panel(
     }
     painter.rect_filled(panel_rect, cr, tint);
     painter.rect_stroke(panel_rect, cr, Stroke::new(1.0, border), egui::StrokeKind::Inside);
-    if specular_top {
+    if specular_top && panel_rect.width() > 16.0 {
         let inset = f32::from(cr.nw.max(cr.ne)).clamp(6.0, panel_rect.width() * 0.45);
         let left = panel_rect.left() + inset;
         let right = panel_rect.right() - inset;
@@ -315,5 +315,36 @@ pub fn paint_glass_panel(
             let y = panel_rect.top() + 1.0;
             painter.line_segment([pos2(left, y), pos2(right, y)], Stroke::new(1.0, SPECULAR_TOP_EDGE));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui;
+
+    #[test]
+    fn paint_glass_panel_narrow_width_never_panics() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            paint_glass_panel(
+                ui.painter(),
+                egui::Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(10.0, 20.0)),
+                CornerRadius::same(16),
+                Color32::from_rgba_unmultiplied(20, 20, 30, 180),
+                SPECULAR_RIM,
+                None,
+                true,
+            );
+            paint_glass_panel(
+                ui.painter(),
+                egui::Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(0.0, 0.0)),
+                CornerRadius::same(16),
+                Color32::BLACK,
+                SPECULAR_RIM,
+                None,
+                true,
+            );
+        });
     }
 }

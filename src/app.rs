@@ -25,8 +25,10 @@ use crate::clips::{ClipsAction, ClipsState};
 use crate::platform::encoder::{Encoder, Outputs, PendingFile};
 use crate::config::{
     AUDIO_BITRATES_KBPS, BackgroundMode, Config, EncoderPreference, EncoderPreset, HOTKEY_ACTIONS, Hotkeys, MAX_VOLUME,
-    ProcessPriority, Quality, RateControl, Region, ReplayProfile, Resolution, SECONDS_MOVE_UP, ThemePreset, ToastCorner,
-    WindowPlace, estimate_replay_ram_mb, sanitize_replay_prefix,
+    ProcessPriority, Quality, RateControl, Region, ReplayProfile, Resolution, SECONDS_MOVE_UP, ThemePreset,
+    ToastAccentBar, ToastAnimation, ToastBgKind, ToastConfig, ToastFontWeight, ToastLayout, ToastLogoShape,
+    ToastLogoSide, ToastLogoSource, ToastMonitor, ToastPosition, ToastPreset, ToastRequest, ToastSoundKind,
+    WindowPlace, estimate_replay_ram_mb, expand_toast_template, sanitize_replay_prefix,
 };
 use crate::hotkeys::{self, Binding, GlobalHotkeys};
 use crate::i18n::{self, Language, tr};
@@ -166,6 +168,7 @@ enum SettingsPage {
     General,
     Output,
     ReplayBuffer,
+    Popup,
     Audio,
     Video,
     Hotkeys,
@@ -1205,24 +1208,11 @@ impl App {
 
     /// Saves the replay buffer as a new file, in the background.
     fn save_replay(&mut self, ctx: &egui::Context) {
-        let toast_cfg = (
-            self.config.replay_toast_enabled,
-            self.config.replay_toast_corner,
-            self.config.replay_toast_duration_ms,
-            self.config.replay_toast_blur,
-        );
-        let now_label = tr!("ahora", "now").to_owned();
+        let toast_cfg = self.config.toast.clone();
+        let theme_preset = self.config.theme;
         let notify_err = |msg: &str| {
-            if toast_cfg.0 {
-                crate::platform::sys::replay_toast(
-                    tr!("Error al guardar clip", "Clip save failed"),
-                    msg,
-                    &now_label,
-                    true,
-                    toast_cfg.1,
-                    toast_cfg.2,
-                    toast_cfg.3,
-                );
+            if toast_cfg.enabled && toast_cfg.on_error {
+                dispatch_toast(&toast_cfg, theme_preset, tr!("Error al guardar clip", "Clip save failed"), msg, true, None, false);
             }
         };
         let running = self.active_session().filter(|_| self.is_replaying()).map(|session| &session.shared.outputs);
@@ -1274,15 +1264,15 @@ impl App {
         }
         self.spawn_job(ctx, move || match std::fs::create_dir_all(path.parent().unwrap_or(&path)).map_err(|e| e.to_string()).and_then(|()| replay.save(path)) {
             Ok(path) => {
-                if toast_cfg.0 {
+                if toast_cfg.enabled && toast_cfg.on_replay {
                     let short = path.file_name().and_then(|n| n.to_str()).unwrap_or("replay.mp4");
-                    crate::platform::sys::replay_toast(tr!("Clip guardado", "Clip saved"), short, &now_label, false, toast_cfg.1, toast_cfg.2, toast_cfg.3);
+                    dispatch_toast(&toast_cfg, theme_preset, tr!("Clip guardado", "Clip saved"), short, false, Some(&path), true);
                 }
                 saved(tr!("Repetición guardada en '{}'", "Replay saved to '{}'", crate::platform::sys::display_path(&path).display()), path)
             }
             Err(e) => {
-                if toast_cfg.0 {
-                    crate::platform::sys::replay_toast(tr!("Error al guardar clip", "Clip save failed"), &e, &now_label, true, toast_cfg.1, toast_cfg.2, toast_cfg.3);
+                if toast_cfg.enabled && toast_cfg.on_error {
+                    dispatch_toast(&toast_cfg, theme_preset, tr!("Error al guardar clip", "Clip save failed"), &e, true, None, false);
                 }
                 failed(tr!("No se pudo guardar la repetición: {}", "Could not save the replay: {}", e))
             }
@@ -1443,10 +1433,23 @@ impl App {
         *recording = None;
         // The replay buffer keeps the session going: only the file ends.
         let file = session.shared.outputs.lock().unwrap().take_file();
+        let toast_cfg = self.config.toast.clone();
+        let theme_preset = self.config.theme;
         self.set_status(tr!("Guardando grabación…", "Saving recording…"), None, false);
         self.spawn_job(ctx, move || match file.map(PendingFile::finish) {
-            Some(Ok(path)) => saved(tr!("Grabación guardada en '{}'", "Recording saved to '{}'", crate::platform::sys::display_path(&path).display()), path),
-            Some(Err(e)) => failed(tr!("Error al guardar la grabación: {}", "Error saving the recording: {}", e)),
+            Some(Ok(path)) => {
+                if toast_cfg.enabled && toast_cfg.on_recording {
+                    let short = path.file_name().and_then(|n| n.to_str()).unwrap_or("recording.mp4");
+                    dispatch_toast(&toast_cfg, theme_preset, tr!("Grabación guardada", "Recording saved"), short, false, Some(&path), false);
+                }
+                saved(tr!("Grabación guardada en '{}'", "Recording saved to '{}'", crate::platform::sys::display_path(&path).display()), path)
+            }
+            Some(Err(e)) => {
+                if toast_cfg.enabled && toast_cfg.on_error {
+                    dispatch_toast(&toast_cfg, theme_preset, tr!("Error al guardar grabación", "Recording save failed"), &e, true, None, false);
+                }
+                failed(tr!("Error al guardar la grabación: {}", "Error saving the recording: {}", e))
+            }
             None => failed(tr!("no se capturó ningún fotograma", "no frames were captured").into()),
         });
     }
@@ -1683,10 +1686,23 @@ impl App {
     /// cut short.
     fn save_screenshot(&mut self, ctx: &egui::Context, width: u32, height: u32, rgba: Vec<u8>) {
         let path = new_output(&self.config.output_dir, Some(tr!("Captura", "Screenshot")), "png", &mut self.named);
+        let toast_cfg = self.config.toast.clone();
+        let theme_preset = self.config.theme;
         self.spawn_job(ctx, move || {
             match std::fs::create_dir_all(path.parent().unwrap_or(&path)).map_err(|e| e.to_string()).and_then(|()| capture::write_png(&path, width, height, &rgba)) {
-                Ok(()) => saved(tr!("Captura guardada en '{}'", "Screenshot saved to '{}'", crate::platform::sys::display_path(&path).display()), path),
-                Err(e) => failed(tr!("No se pudo guardar la captura: {}", "Could not save the screenshot: {}", e)),
+                Ok(()) => {
+                    if toast_cfg.enabled && toast_cfg.on_screenshot {
+                        let short = path.file_name().and_then(|n| n.to_str()).unwrap_or("screenshot.png");
+                        dispatch_toast(&toast_cfg, theme_preset, tr!("Captura guardada", "Screenshot saved"), short, false, Some(&path), false);
+                    }
+                    saved(tr!("Captura guardada en '{}'", "Screenshot saved to '{}'", crate::platform::sys::display_path(&path).display()), path)
+                }
+                Err(e) => {
+                    if toast_cfg.enabled && toast_cfg.on_error {
+                        dispatch_toast(&toast_cfg, theme_preset, tr!("Error al capturar", "Screenshot failed"), &e, true, None, false);
+                    }
+                    failed(tr!("No se pudo guardar la captura: {}", "Could not save the screenshot: {}", e))
+                }
             }
         });
     }
@@ -1850,6 +1866,10 @@ impl App {
             match result {
                 Ok(path) => {
                     self.config.recording_finished(&path);
+                    if self.config.toast.enabled && self.config.toast.on_recording {
+                        let short = path.file_name().and_then(|n| n.to_str()).unwrap_or("recording.mp4");
+                        dispatch_toast(&self.config.toast, self.config.theme, tr!("Grabación guardada", "Recording saved"), short, false, Some(&path), false);
+                    }
                     let shown = crate::platform::sys::display_path(&path);
                     let msg = match stopped {
                         Some(e) => tr!("La captura se detuvo: {}. Grabación guardada en '{}'", "Capture stopped: {}. Recording saved to '{}'", e, shown.display()),
@@ -1859,6 +1879,9 @@ impl App {
                 }
                 Err(e) => {
                     let e = stopped.filter(|stopped| *stopped != e).map(|stopped| format!("{stopped}; {e}")).unwrap_or(e);
+                    if self.config.toast.enabled && self.config.toast.on_error {
+                        dispatch_toast(&self.config.toast, self.config.theme, tr!("Error al guardar grabación", "Recording save failed"), &e, true, None, false);
+                    }
                     self.announce(failed(tr!("Error al guardar la grabación: {}", "Error saving the recording: {}", e)));
                 }
             }
@@ -2062,10 +2085,11 @@ impl App {
         c.replay_max_ram_mb = new.replay_max_ram_mb.clamp(64, 8192);
         c.replay_dir = new.replay_dir.filter(|p| p.is_absolute());
         c.replay_prefix = sanitize_replay_prefix(&new.replay_prefix);
-        c.replay_toast_enabled = new.replay_toast_enabled;
-        c.replay_toast_blur = new.replay_toast_blur;
-        c.replay_toast_corner = new.replay_toast_corner;
-        c.replay_toast_duration_ms = new.replay_toast_duration_ms.clamp(500, 10_000);
+        c.toast = new.toast.clamped();
+        c.replay_toast_enabled = c.toast.enabled;
+        c.replay_toast_blur = c.toast.blur;
+        c.replay_toast_corner = c.toast.position.nearest_corner();
+        c.replay_toast_duration_ms = c.toast.duration_ms;
         c.replay_quick_save_seconds = if new.replay_quick_save_seconds == 0 {
             0
         } else {
@@ -2138,10 +2162,12 @@ impl App {
         }
         if old.theme != self.config.theme {
             apply_theme_preset(&self.ctx, self.config.theme);
+        }
+        if old.theme != self.config.theme || old.background_image != self.config.background_image {
             self.bg.sync(&self.ctx, self.config.background_image.as_deref(), self.config.theme);
-        } else if old.background_image != self.config.background_image {
-            self.bg.sync(&self.ctx, self.config.background_image.as_deref(), self.config.theme);
-            if let Some(e) = self.bg.error().map(str::to_owned) {
+            if old.background_image != self.config.background_image
+                && let Some(e) = self.bg.error().map(str::to_owned)
+            {
                 self.set_status(tr!("No se pudo cargar la imagen de fondo: {}", "Could not load background image: {}", e), None, true);
             }
         }
@@ -3016,6 +3042,7 @@ impl App {
         }
         ui.add_space(2.0);
         if ui.add_sized([full, height], Button::new(tr!("Salir", "Exit"))).clicked() {
+            self.quitting = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
@@ -3183,7 +3210,7 @@ impl App {
                 let body = (ctx.content_rect().height() - 130.0).clamp(240.0, 390.0);
                 ui.horizontal_top(|ui| {
                     ui.allocate_ui_with_layout(vec2(130.0, body), Layout::top_down(Align::Min), |ui| {
-                        ui.spacing_mut().item_spacing.y = 4.0;
+                        ui.spacing_mut().item_spacing.y = 3.0;
                         for (page, name, tip) in [
                             (
                                 SettingsPage::General,
@@ -3207,6 +3234,14 @@ impl App {
                                 tr!(
                                     "Todo Replay Buffer y AVD: auto-inicio, duración, Max RAM, quick-save, pop-up blur/opaco y carpeta de clips.",
                                     "All Replay Buffer & AVD options: auto-start, duration, Max RAM, quick-save, disk guard, and popup blur/solid."
+                                ),
+                            ),
+                            (
+                                SettingsPage::Popup,
+                                tr!("Pop-up", "Pop-up"),
+                                tr!(
+                                    "Personalización completa del pop-up Win32: plantillas, colores, blur, logo, fuente, animación y sonido.",
+                                    "Full Win32 toast studio: presets, colors, blur, logo, fonts, animations, and custom sound."
                                 ),
                             ),
                             (
@@ -3246,7 +3281,7 @@ impl App {
                             let button = Button::new(RichText::new(name).color(if selected { Color32::WHITE } else { pal.text_main }))
                                 .fill(if selected { pal.accent } else { Color32::TRANSPARENT })
                                 .corner_radius(CONTROL_RADIUS)
-                                .min_size(vec2(130.0, 29.0));
+                                .min_size(vec2(130.0, 26.5));
                             if ui.add(button).on_hover_text(tip).clicked() {
                                 // A hotkey wait only makes sense on its own page.
                                 (dialog.page, dialog.capturing) = (page, None);
@@ -3411,7 +3446,7 @@ fn settings_page(ui: &mut egui::Ui, dialog: &mut SettingsDialog, system: &[Devic
                 ui.end_row();
                 label_tip(
                     ui,
-                    tr!("Desenfoque cristal", "Glass Blur"),
+                    tr!("Efecto cristal", "Glass Effect"),
                     tr!(
                         "Aplica desenfoque detrás de los paneles sobre tu imagen de fondo. Desactívalo en GPU integradas si prefieres máximo FPS.",
                         "Blurs your custom background behind glass panels. Uncheck on entry iGPUs for maximum FPS."
@@ -3675,7 +3710,7 @@ fn settings_page(ui: &mut egui::Ui, dialog: &mut SettingsDialog, system: &[Devic
                         "Single reusable Win32 GDI floating toast (WS_EX_NOACTIVATE | WS_EX_TRANSPARENT) with rounded OBS badge; red rim on error."
                     ),
                 );
-                ui.checkbox(&mut c.replay_toast_enabled, tr!("Mostrar pop-up Win32", "Show priority Win32 Pop-up"));
+                ui.checkbox(&mut c.toast.enabled, tr!("Mostrar pop-up Win32", "Show priority Win32 Pop-up"));
                 ui.end_row();
                 label_tip(
                     ui,
@@ -3686,25 +3721,26 @@ fn settings_page(ui: &mut egui::Ui, dialog: &mut SettingsDialog, system: &[Devic
                     ),
                 );
                 ui.add_enabled(
-                    c.replay_toast_enabled,
-                    egui::Checkbox::new(&mut c.replay_toast_blur, tr!("Blur suave (desmarcar = sólido opaco)", "Light Blur (uncheck = opaque)")),
+                    c.toast.enabled,
+                    egui::Checkbox::new(&mut c.toast.blur, tr!("Blur suave (desmarcar = sólido opaco)", "Light Blur (uncheck = opaque)")),
                 );
                 ui.end_row();
                 ui.label(tr!("Posición", "Position"));
-                ui.add_enabled_ui(c.replay_toast_enabled, |ui| {
-                    combo(ui, "toast_corner", &mut c.replay_toast_corner, &ToastCorner::ALL, |p| p.label().into(), 200.0);
+                ui.add_enabled_ui(c.toast.enabled, |ui| {
+                    combo(ui, "toast_corner", &mut c.toast.position, &ToastPosition::ALL, |p| p.label().into(), 200.0);
                 });
                 ui.end_row();
                 ui.label(tr!("Duración del aviso", "Auto-hide Duration"));
-                ui.add_enabled_ui(c.replay_toast_enabled, |ui| {
-                    let mut secs = c.replay_toast_duration_ms as f32 / 1000.0;
+                ui.add_enabled_ui(c.toast.enabled, |ui| {
+                    let mut secs = c.toast.duration_ms as f32 / 1000.0;
                     if ui.add(egui::Slider::new(&mut secs, 0.5..=10.0).suffix(" s").fixed_decimals(1)).changed() {
-                        c.replay_toast_duration_ms = (secs * 1000.0).round() as u32;
+                        c.toast.duration_ms = (secs * 1000.0).round() as u32;
                     }
                 });
                 ui.end_row();
             });
         }
+        SettingsPage::Popup => settings_popup_page(ui, c, frame, pal),
         SettingsPage::Audio => {
             group_title(ui, tr!("Dispositivos de audio globales", "Global Audio Devices"));
             grid("audio").show(ui, |ui| {
@@ -4039,9 +4075,9 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.last_drawn = Instant::now();
         let ctx = ui.ctx().clone();
-        // Do not decode or render backdrop textures while hidden in tray.
-        let theme_preset = self.config.theme;
-        let glass_blur = self.config.glass_blur;
+        // Do not decode or render backdrop textures while hidden in tray; preview draft theme while Settings is open.
+        let theme_preset = self.settings.as_ref().map_or(self.config.theme, |s| s.draft.theme);
+        let glass_blur = self.settings.as_ref().map_or(self.config.glass_blur, |s| s.draft.glass_blur);
         let pal = theme::palette(theme_preset);
         if !self.hidden {
             self.bg.sync(&ctx, self.config.background_image.as_deref(), theme_preset);
@@ -4088,12 +4124,7 @@ impl eframe::App for App {
                 .or(self.kept_replay.as_ref().map(|k| &k.outputs))
                 .and_then(|o| o.lock().ok().and_then(|guard| guard.replay_stats()));
             let save_hotkey = self.config.hotkeys.save_replay.as_deref().map(str::to_owned);
-            let toast_cfg = (
-                self.config.replay_toast_enabled,
-                self.config.replay_toast_corner,
-                self.config.replay_toast_duration_ms,
-                self.config.replay_toast_blur,
-            );
+            let toast_cfg = self.config.toast.clone();
             let bg_mode = self.config.background_mode;
             let replay_seconds = self.config.replay_seconds;
             let replay_max_ram_mb = self.config.replay_max_ram_mb;
@@ -4139,30 +4170,15 @@ impl eframe::App for App {
                     self.saved_clips_session.insert(path.clone());
                     let short = path.file_name().and_then(|n| n.to_str()).unwrap_or("clip.mp4");
                     let title = if replaced { tr!("Clip recortado", "Clip trimmed") } else { tr!("Copia guardada", "Trimmed copy saved") };
-                    if toast_cfg.0 {
-                        crate::platform::sys::replay_toast(
-                            title,
-                            short,
-                            tr!("ahora", "now"),
-                            false,
-                            toast_cfg.1,
-                            toast_cfg.2,
-                            toast_cfg.3,
-                        );
+                    if toast_cfg.enabled && toast_cfg.on_replay {
+                        dispatch_toast(&toast_cfg, theme_preset, title, short, false, Some(&path), false);
                     }
                     self.set_status(format!("{title}: {short}"), Some(path), false);
                 }
                 ClipsAction::ClipFailed { error } => {
-                    if toast_cfg.0 {
-                        crate::platform::sys::replay_toast(
-                            tr!("Error al recortar", "Trim failed"),
-                            &error,
-                            tr!("ahora", "now"),
-                            true,
-                            toast_cfg.1,
-                            toast_cfg.2,
-                            toast_cfg.3,
-                        );
+                    crate::platform::sys::sync_favorite_locks(&self.config.favorite_clips);
+                    if toast_cfg.enabled && toast_cfg.on_error {
+                        dispatch_toast(&toast_cfg, theme_preset, tr!("Error al recortar", "Trim failed"), &error, true, None, false);
                     }
                     self.set_status(error, None, true);
                 }
@@ -4718,7 +4734,7 @@ fn meter(ui: &mut egui::Ui, db: [f32; 2], peak_db: [f32; 2], muted: bool) {
                 painter.rect_filled(Rect::from_x_y_ranges(zone.left()..=level.min(zone.right()), bar.y_range()), CornerRadius::same(2), lit);
             }
         }
-        if !muted && peak_db[ch] > -60.0 {
+        if !muted && peak_db[ch] > -60.0 && bar.width() >= 2.0 {
             let px = x_of(peak_db[ch]).clamp(bar.left() + 1.0, bar.right() - 1.0);
             let peak_color = if peak_db[ch] >= -9.0 {
                 RED
@@ -5049,6 +5065,514 @@ fn fit(ui: &egui::Ui, wanted: f32, then: f32) -> f32 {
 fn button_width(ui: &egui::Ui, text: &str) -> f32 {
     let galley = egui::WidgetText::from(text).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Button);
     galley.size().x + 2.0 * ui.spacing().button_padding.x
+}
+
+fn local_clock_hhmm() -> String {
+    let [_, _, _, h, m, _] = crate::platform::sys::local_time();
+    format!("{h:02}:{m:02}")
+}
+
+fn format_toast_size(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    } else {
+        format!("{} KB", (bytes / 1024).max(1))
+    }
+}
+
+fn format_toast_duration_ms(ms: u64) -> String {
+    let total_tenths = ms / 100;
+    let secs = total_tenths / 10;
+    if secs >= 60 {
+        format!("{}m {:02}s", secs / 60, secs % 60)
+    } else {
+        format!("{secs}.{}s", total_tenths % 10)
+    }
+}
+
+fn dispatch_toast(
+    cfg: &ToastConfig,
+    theme: ThemePreset,
+    title_default: &str,
+    detail_default: &str,
+    is_error: bool,
+    path: Option<&Path>,
+    use_replay_templates: bool,
+) {
+    let now = tr!("ahora", "now");
+    let clock = local_clock_hhmm();
+    let file = path.and_then(|p| p.file_name().and_then(|n| n.to_str())).unwrap_or(detail_default);
+    let folder = path
+        .and_then(|p| p.parent().and_then(|d| d.file_name()).and_then(|n| n.to_str()))
+        .unwrap_or("");
+    let size = path
+        .and_then(|p| std::fs::metadata(p).ok())
+        .map_or_else(String::new, |m| format_toast_size(m.len()));
+    let duration = path
+        .filter(|p| p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("mp4")))
+        .and_then(|p| crate::mp4::probe_mp4(p).ok())
+        .filter(|info| info.duration_ms > 0)
+        .map_or_else(String::new, |info| format_toast_duration_ms(info.duration_ms));
+
+    let raw_title = if use_replay_templates && !is_error && !cfg.title_replay_template.trim().is_empty() {
+        cfg.title_replay_template.as_str()
+    } else {
+        title_default
+    };
+    let raw_detail = if use_replay_templates && !is_error && !cfg.detail_replay_template.trim().is_empty() {
+        cfg.detail_replay_template.as_str()
+    } else {
+        detail_default
+    };
+
+    let req = ToastRequest {
+        title: expand_toast_template(raw_title, now, &clock, file, &duration, &size, folder),
+        detail: expand_toast_template(raw_detail, now, &clock, file, &duration, &size, folder),
+        time_label: expand_toast_template(&cfg.time_template, now, &clock, file, &duration, &size, folder),
+        is_error,
+        config: cfg.clone(),
+        app_theme: theme,
+    };
+    crate::platform::sys::replay_toast(&req);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum PopupSubTab {
+    #[default]
+    Layout,
+    Backdrop,
+    LogoText,
+    Motion,
+    Sound,
+}
+
+fn settings_popup_page(ui: &mut egui::Ui, c: &mut Config, frame: &eframe::Frame, pal: ThemePalette) {
+    let tab_id = egui::Id::unique("popup_settings_subtab");
+    let msg_id = egui::Id::unique("popup_settings_msg");
+    let mut subtab = ui.ctx().data(|d| d.get_temp::<PopupSubTab>(tab_id)).unwrap_or_default();
+    let mut status_msg = ui.ctx().data(|d| d.get_temp::<Option<(String, bool)>>(msg_id)).flatten();
+
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.checkbox(&mut c.toast.enabled, tr!("Activar pop-up", "Enable Pop-up"));
+        if ui
+            .add(Button::new(RichText::new(tr!("Probar éxito", "Test Success")).color(Color32::WHITE)).fill(pal.accent).corner_radius(CONTROL_RADIUS))
+            .clicked()
+        {
+            dispatch_toast(&c.toast, c.theme, tr!("Clip guardado", "Clip saved"), "Replay_2026-12-24_02-15.mp4", false, None, true);
+        }
+        if ui
+            .add(Button::new(RichText::new(tr!("Probar error", "Test Error")).color(Color32::WHITE)).fill(RED).corner_radius(CONTROL_RADIUS))
+            .clicked()
+        {
+            dispatch_toast(&c.toast, c.theme, tr!("Error al guardar clip", "Clip save failed"), "Disk full (test preview)", true, None, false);
+        }
+    });
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        if ui.add(Button::new(tr!("Exportar JSON", "Export JSON")).corner_radius(CONTROL_RADIUS)).clicked()
+            && let Some(path) = file_dialog(frame).add_filter("JSON", &["json"]).set_file_name("obslite-popup.json").save_file()
+        {
+            match c.toast.to_pretty_json().and_then(|json| std::fs::write(&path, json).map_err(|e| e.to_string())) {
+                Ok(()) => status_msg = Some((tr!("Preset exportado.", "Preset exported.").to_owned(), false)),
+                Err(e) => status_msg = Some((e, true)),
+            }
+        }
+        if ui.add(Button::new(tr!("Importar JSON", "Import JSON")).corner_radius(CONTROL_RADIUS)).clicked()
+            && let Some(path) = file_dialog(frame).add_filter("JSON", &["json"]).pick_file()
+        {
+            match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|raw| ToastConfig::from_json(&raw)) {
+                Ok(parsed) => {
+                    c.toast = parsed;
+                    status_msg = Some((tr!("Preset importado.", "Preset imported.").to_owned(), false));
+                }
+                Err(e) => status_msg = Some((e, true)),
+            }
+        }
+        if ui.add(Button::new(tr!("Restablecer", "Reset Defaults")).corner_radius(CONTROL_RADIUS)).clicked() {
+            c.toast = ToastConfig::default();
+            status_msg = None;
+        }
+        if let Some((text, is_err)) = &status_msg {
+            ui.label(RichText::new(text).small().color(if *is_err { RED } else { GREEN }));
+        }
+    });
+    ui.ctx().data_mut(|d| d.insert_temp(msg_id, status_msg));
+
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        for (tab, label) in [
+            (PopupSubTab::Layout, tr!("Diseño", "Layout")),
+            (PopupSubTab::Backdrop, tr!("Fondo", "Backdrop")),
+            (PopupSubTab::LogoText, tr!("Logo y texto", "Logo & Text")),
+            (PopupSubTab::Motion, tr!("Animación", "Motion")),
+            (PopupSubTab::Sound, tr!("Sonido", "Sound")),
+        ] {
+            let active = subtab == tab;
+            let btn = Button::new(RichText::new(label).small().color(if active { Color32::WHITE } else { pal.text_main }))
+                .fill(if active { pal.accent } else { PILL_BTN })
+                .corner_radius(10);
+            if ui.add(btn).clicked() {
+                subtab = tab;
+            }
+        }
+    });
+    ui.ctx().data_mut(|d| d.insert_temp(tab_id, subtab));
+    ui.add_space(8.0);
+
+    let grid = |id: &str| egui::Grid::new(id).num_columns(2).spacing([14.0, 8.0]);
+    ui.add_enabled_ui(c.toast.enabled, |ui| match subtab {
+        PopupSubTab::Layout => {
+            group_title(ui, tr!("Plantillas", "Presets"));
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                for preset in ToastPreset::ALL {
+                    if ui.add(Button::new(preset.label()).corner_radius(CONTROL_RADIUS)).clicked() {
+                        preset.apply(&mut c.toast);
+                    }
+                }
+            });
+            ui.add_space(8.0);
+            grid("popup_layout").show(ui, |ui| {
+                ui.label(tr!("Estilo visual", "Card Style"));
+                combo(ui, "popup_layout_kind", &mut c.toast.layout, &ToastLayout::ALL, |v| v.label().into(), 220.0);
+                ui.end_row();
+                ui.label(tr!("Posición", "Position"));
+                combo(ui, "popup_pos", &mut c.toast.position, &ToastPosition::ALL, |v| v.label().into(), 220.0);
+                ui.end_row();
+                ui.label(tr!("Monitor", "Monitor"));
+                combo(ui, "popup_mon", &mut c.toast.monitor, &ToastMonitor::ALL, |v| v.label().into(), 220.0);
+                ui.end_row();
+                ui.label(tr!("Margen X / Y", "Margin X / Y"));
+                ui.horizontal(|ui| {
+                    ui.add(egui::DragValue::new(&mut c.toast.margin_x).range(0..=200).suffix(" px"));
+                    ui.add(egui::DragValue::new(&mut c.toast.margin_y).range(0..=200).suffix(" px"));
+                });
+                ui.end_row();
+                ui.label(tr!("Ancho mín. / máx.", "Width Min / Max"));
+                ui.horizontal(|ui| {
+                    ui.add(egui::DragValue::new(&mut c.toast.min_width).range(220..=520).suffix(" px"));
+                    ui.add(egui::DragValue::new(&mut c.toast.max_width).range(260..=640).suffix(" px"));
+                    if c.toast.max_width < c.toast.min_width {
+                        c.toast.max_width = c.toast.min_width;
+                    }
+                });
+                ui.end_row();
+                ui.label(tr!("Escala", "Scale"));
+                ui.add(egui::Slider::new(&mut c.toast.scale, 0.75..=1.50).fixed_decimals(2).suffix("x"));
+                ui.end_row();
+                ui.label(tr!("Radio de esquina", "Corner Radius"));
+                ui.add(egui::Slider::new(&mut c.toast.corner_radius, 0..=28).suffix(" px"));
+                ui.end_row();
+                ui.label(tr!("Relleno X / Y", "Padding X / Y"));
+                ui.horizontal(|ui| {
+                    ui.add(egui::DragValue::new(&mut c.toast.padding_x).range(8..=28).suffix(" px"));
+                    ui.add(egui::DragValue::new(&mut c.toast.padding_y).range(6..=22).suffix(" px"));
+                });
+                ui.end_row();
+                ui.label(tr!("Eventos activos", "Trigger Events"));
+                ui.horizontal_wrapped(|ui| {
+                    ui.checkbox(&mut c.toast.on_replay, tr!("Replay guardado", "Replay Saved"));
+                    ui.checkbox(&mut c.toast.on_screenshot, tr!("Captura de pantalla", "Screenshot"));
+                    ui.checkbox(&mut c.toast.on_recording, tr!("Grabación", "Recording"));
+                    ui.checkbox(&mut c.toast.on_error, tr!("Errores", "Errors"));
+                });
+                ui.end_row();
+                ui.label(tr!("Captura", "Capture"));
+                ui.checkbox(&mut c.toast.exclude_from_capture, tr!("Ocultar de la grabación", "Exclude from capture"));
+                ui.end_row();
+            });
+        }
+        PopupSubTab::Backdrop => {
+            grid("popup_backdrop").show(ui, |ui| {
+                ui.label(tr!("Tipo de fondo", "Background Type"));
+                combo(ui, "popup_bg_kind", &mut c.toast.bg_kind, &ToastBgKind::ALL, |v| v.label().into(), 220.0);
+                ui.end_row();
+                if matches!(c.toast.bg_kind, ToastBgKind::Solid | ToastBgKind::Gradient) {
+                    ui.label(tr!("Color 1 / Color 2", "Color 1 / Color 2"));
+                    ui.horizontal(|ui| {
+                        egui::color_picker::color_edit_button_srgb(ui, &mut c.toast.bg_color);
+                        if c.toast.bg_kind == ToastBgKind::Gradient {
+                            egui::color_picker::color_edit_button_srgb(ui, &mut c.toast.bg_color_2);
+                        }
+                    });
+                    ui.end_row();
+                }
+                if c.toast.bg_kind == ToastBgKind::Gradient {
+                    ui.label(tr!("Ángulo del degradado", "Gradient Angle"));
+                    ui.add(egui::Slider::new(&mut c.toast.gradient_angle, 0..=360).suffix("°"));
+                    ui.end_row();
+                }
+                if c.toast.bg_kind == ToastBgKind::CustomImage {
+                    ui.label(tr!("Imagen de fondo", "Background Image"));
+                    ui.horizontal(|ui| {
+                        let shown = c.toast.bg_image.as_ref().and_then(|p| p.file_name()).and_then(|n| n.to_str()).unwrap_or(tr!("Ninguna", "None"));
+                        let clear_w = button_width(ui, tr!("Quitar", "Clear"));
+                        let pick_w = button_width(ui, tr!("Examinar…", "Browse…"));
+                        ui.add_sized([fit(ui, 175.0, clear_w + pick_w), 22.0], egui::Label::new(shown).truncate());
+                        if ui.button(tr!("Examinar…", "Browse…")).clicked()
+                            && let Some(file) = file_dialog(frame).add_filter("Image", &["png", "jpg", "jpeg", "webp"]).pick_file()
+                        {
+                            c.toast.bg_image = Some(file);
+                        }
+                        if ui.add_enabled(c.toast.bg_image.is_some(), Button::new(tr!("Quitar", "Clear"))).clicked() {
+                            c.toast.bg_image = None;
+                        }
+                    });
+                    ui.end_row();
+                    ui.label(tr!("Ajuste de imagen", "Image Fit"));
+                    combo(ui, "popup_img_mode", &mut c.toast.bg_image_mode, &BackgroundMode::ALL, |v| v.label().into(), 200.0);
+                    ui.end_row();
+                    ui.label(tr!("Oscurecer imagen", "Overlay Opacity"));
+                    let mut dim_pct = (c.toast.bg_image_dim * 100.0).round();
+                    if ui.add(egui::Slider::new(&mut dim_pct, 0.0..=95.0).suffix("%").fixed_decimals(0)).changed() {
+                        c.toast.bg_image_dim = (dim_pct / 100.0).clamp(0.0, 0.95);
+                    }
+                    ui.end_row();
+                    ui.label(tr!("Desenfoque de imagen", "Image Blur"));
+                    ui.add(egui::Slider::new(&mut c.toast.bg_image_blur, 0.0..=16.0).fixed_decimals(1).suffix(" px"));
+                    ui.end_row();
+                }
+                ui.label(tr!("Opacidad del fondo", "Background Opacity"));
+                let mut bg_pct = (c.toast.bg_opacity * 100.0).round();
+                if ui.add(egui::Slider::new(&mut bg_pct, 15.0..=100.0).suffix("%").fixed_decimals(0)).changed() {
+                    c.toast.bg_opacity = (bg_pct / 100.0).clamp(0.15, 1.0);
+                }
+                ui.end_row();
+                ui.label(tr!("Blur de Windows", "Windows Blur"));
+                ui.checkbox(&mut c.toast.blur, tr!("Blur suave (desmarcar = sólido opaco)", "Light Blur (uncheck = opaque)"));
+                ui.end_row();
+                ui.label(tr!("Grosor y color de borde", "Border Width & Color"));
+                ui.horizontal(|ui| {
+                    ui.add(egui::Slider::new(&mut c.toast.border_width, 0..=4).suffix(" px"));
+                    egui::color_picker::color_edit_button_srgb(ui, &mut c.toast.border_color);
+                });
+                ui.end_row();
+                ui.label(tr!("Opacidad del borde", "Border Opacity"));
+                let mut bd_pct = (c.toast.border_opacity * 100.0).round();
+                if ui.add(egui::Slider::new(&mut bd_pct, 0.0..=100.0).suffix("%").fixed_decimals(0)).changed() {
+                    c.toast.border_opacity = (bd_pct / 100.0).clamp(0.0, 1.0);
+                }
+                ui.end_row();
+                ui.label(tr!("Borde de error", "Error Border Color"));
+                egui::color_picker::color_edit_button_srgb(ui, &mut c.toast.error_border_color);
+                ui.end_row();
+                ui.label(tr!("Brillo superior", "Specular Top Edge"));
+                ui.checkbox(&mut c.toast.specular_top, tr!("Brillo superior", "Specular Top Edge"));
+                ui.end_row();
+                ui.label(tr!("Barra de acento", "Accent Strip"));
+                combo(ui, "popup_accent", &mut c.toast.accent_bar, &ToastAccentBar::ALL, |v| v.label().into(), 200.0);
+                ui.end_row();
+                ui.label(tr!("Color de acento / error", "Accent / Error Color"));
+                ui.horizontal(|ui| {
+                    egui::color_picker::color_edit_button_srgb(ui, &mut c.toast.accent_color);
+                    egui::color_picker::color_edit_button_srgb(ui, &mut c.toast.error_accent_color);
+                });
+                ui.end_row();
+            });
+        }
+        PopupSubTab::LogoText => {
+            let fonts = crate::platform::sys::list_installed_fonts();
+            grid("popup_logotext").show(ui, |ui| {
+                ui.label(tr!("Origen del logo", "Logo Source"));
+                combo(ui, "popup_logo_src", &mut c.toast.logo_source, &ToastLogoSource::ALL, |v| v.label().into(), 210.0);
+                ui.end_row();
+                if c.toast.logo_source == ToastLogoSource::CustomImage {
+                    ui.label(tr!("Archivo de logo", "Logo Image"));
+                    ui.horizontal(|ui| {
+                        let shown = c.toast.logo_image.as_ref().and_then(|p| p.file_name()).and_then(|n| n.to_str()).unwrap_or(tr!("Ninguna", "None"));
+                        let clear_w = button_width(ui, tr!("Quitar", "Clear"));
+                        let pick_w = button_width(ui, tr!("Examinar…", "Browse…"));
+                        ui.add_sized([fit(ui, 175.0, clear_w + pick_w), 22.0], egui::Label::new(shown).truncate());
+                        if ui.button(tr!("Examinar…", "Browse…")).clicked()
+                            && let Some(file) = file_dialog(frame).add_filter("Image", &["png", "jpg", "jpeg", "webp"]).pick_file()
+                        {
+                            c.toast.logo_image = Some(file);
+                        }
+                        if ui.add_enabled(c.toast.logo_image.is_some(), Button::new(tr!("Quitar", "Clear"))).clicked() {
+                            c.toast.logo_image = None;
+                        }
+                    });
+                    ui.end_row();
+                } else if c.toast.logo_source == ToastLogoSource::Monogram {
+                    ui.label(tr!("Monograma", "Monogram"));
+                    ui.add(egui::TextEdit::singleline(&mut c.toast.logo_monogram).char_limit(2).desired_width(60.0));
+                    ui.end_row();
+                }
+                if c.toast.logo_source != ToastLogoSource::None {
+                    ui.label(tr!("Forma y posición", "Shape & Side"));
+                    ui.horizontal(|ui| {
+                        combo(ui, "popup_logo_shape", &mut c.toast.logo_shape, &ToastLogoShape::ALL, |v| v.label().into(), 125.0);
+                        combo(ui, "popup_logo_side", &mut c.toast.logo_side, &ToastLogoSide::ALL, |v| v.label().into(), 105.0);
+                    });
+                    ui.end_row();
+                    ui.label(tr!("Tamaño del logo", "Logo Size"));
+                    ui.add(egui::Slider::new(&mut c.toast.logo_size, 16..=48).suffix(" px"));
+                    ui.end_row();
+                }
+                ui.label(tr!("Fuente del sistema", "System Font"));
+                ComboBox::from_id_salt("popup_sys_font")
+                    .width(fit(ui, 230.0, 0.0))
+                    .truncate()
+                    .selected_text(&c.toast.font_family)
+                    .show_ui(ui, |ui| {
+                        for name in &fonts {
+                            if ui.selectable_label(c.toast.font_family == *name, name).clicked() {
+                                c.toast.font_family = name.clone();
+                            }
+                        }
+                    });
+                ui.end_row();
+                ui.label(tr!("Archivo .ttf / .otf", "Custom Font (.ttf/.otf)"));
+                ui.horizontal(|ui| {
+                    let shown = c.toast.font_file.as_ref().and_then(|p| p.file_name()).and_then(|n| n.to_str()).unwrap_or(tr!("Ninguna", "None"));
+                    let clear_w = button_width(ui, tr!("Quitar", "Clear"));
+                    let pick_w = button_width(ui, tr!("Examinar…", "Browse…"));
+                    ui.add_sized([fit(ui, 175.0, clear_w + pick_w), 22.0], egui::Label::new(shown).truncate());
+                    if ui.button(tr!("Examinar…", "Browse…")).clicked()
+                        && let Some(file) = file_dialog(frame).add_filter("Font", &["ttf", "otf"]).pick_file()
+                    {
+                        c.toast.font_file = Some(file);
+                    }
+                    if ui.add_enabled(c.toast.font_file.is_some(), Button::new(tr!("Quitar", "Clear"))).clicked() {
+                        c.toast.font_file = None;
+                    }
+                });
+                ui.end_row();
+                ui.label(tr!("Tamaños (Marca/Título/Det.)", "Sizes (Brand/Title/Detail)"));
+                ui.horizontal(|ui| {
+                    ui.add(egui::DragValue::new(&mut c.toast.brand_size).range(9..=22).suffix(" px"));
+                    ui.add(egui::DragValue::new(&mut c.toast.title_size).range(10..=26).suffix(" px"));
+                    ui.add(egui::DragValue::new(&mut c.toast.detail_size).range(9..=22).suffix(" px"));
+                });
+                ui.end_row();
+                ui.label(tr!("Grosor del título", "Title Weight"));
+                ui.horizontal(|ui| {
+                    combo(ui, "popup_title_w", &mut c.toast.title_weight, &ToastFontWeight::ALL, |v| v.label().into(), 125.0);
+                    ui.checkbox(&mut c.toast.italic_detail, tr!("Detalle en cursiva", "Italic Detail"));
+                });
+                ui.end_row();
+                ui.label(tr!("Colores de texto", "Text Colors"));
+                ui.horizontal(|ui| {
+                    egui::color_picker::color_edit_button_srgb(ui, &mut c.toast.brand_color);
+                    egui::color_picker::color_edit_button_srgb(ui, &mut c.toast.title_color);
+                    egui::color_picker::color_edit_button_srgb(ui, &mut c.toast.detail_color);
+                    egui::color_picker::color_edit_button_srgb(ui, &mut c.toast.time_color);
+                    egui::color_picker::color_edit_button_srgb(ui, &mut c.toast.error_title_color);
+                });
+                ui.end_row();
+                ui.label(tr!("Mostrar marca", "Show Brand"));
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut c.toast.show_brand, "");
+                    ui.add_enabled(c.toast.show_brand, egui::TextEdit::singleline(&mut c.toast.brand_text).desired_width(180.0));
+                });
+                ui.end_row();
+                ui.label(tr!("Mostrar hora", "Show Time"));
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut c.toast.show_time, "");
+                    ui.add_enabled(c.toast.show_time, egui::TextEdit::singleline(&mut c.toast.time_template).desired_width(140.0));
+                });
+                ui.end_row();
+                ui.label(tr!("Mostrar detalle", "Show Detail"));
+                ui.checkbox(&mut c.toast.show_detail, "");
+                ui.end_row();
+                ui.label(tr!("Título de Replay", "Replay Title"));
+                ui.add(egui::TextEdit::singleline(&mut c.toast.title_replay_template).hint_text(tr!("Dejar vacío = texto predeterminado", "Leave empty = default text")).desired_width(240.0));
+                ui.end_row();
+                ui.label(tr!("Detalle de Replay", "Replay Detail"));
+                ui.add(egui::TextEdit::singleline(&mut c.toast.detail_replay_template).desired_width(240.0));
+                ui.end_row();
+            });
+            ui.add_space(4.0);
+            ui.add(egui::Label::new(RichText::new(tr!("Variables disponibles: {file}, {duration}, {size}, {clock}, {folder}", "Variables: {file}, {duration}, {size}, {clock}, {folder}")).small().color(pal.text_sub)).wrap());
+        }
+        PopupSubTab::Motion => {
+            grid("popup_motion").show(ui, |ui| {
+                ui.label(tr!("Efecto de entrada/salida", "Animation"));
+                combo(ui, "popup_anim", &mut c.toast.animation, &ToastAnimation::ALL, |v| v.label().into(), 220.0);
+                ui.end_row();
+                ui.label(tr!("Duración entrada", "Enter Duration"));
+                ui.add(egui::Slider::new(&mut c.toast.enter_ms, 80..=600).suffix(" ms"));
+                ui.end_row();
+                ui.label(tr!("Tiempo visible", "Display Duration"));
+                let mut secs = c.toast.duration_ms as f32 / 1000.0;
+                if ui.add(egui::Slider::new(&mut secs, 0.5..=10.0).fixed_decimals(1).suffix(" s")).changed() {
+                    c.toast.duration_ms = (secs * 1000.0).round() as u32;
+                }
+                ui.end_row();
+                ui.label(tr!("Duración salida", "Exit Duration"));
+                ui.add(egui::Slider::new(&mut c.toast.exit_ms, 80..=600).suffix(" ms"));
+                ui.end_row();
+                ui.label(tr!("Barra de progreso", "Progress Bar"));
+                ui.checkbox(&mut c.toast.show_progress_bar, tr!("Mostrar barra regresiva en el borde inferior", "Show countdown progress bar at bottom edge"));
+                ui.end_row();
+            });
+        }
+        PopupSubTab::Sound => {
+            grid("popup_sound").show(ui, |ui| {
+                ui.label(tr!("Sonido de éxito", "Success Sound"));
+                ui.horizontal(|ui| {
+                    combo(ui, "popup_snd_ok", &mut c.toast.sound_success, &ToastSoundKind::ALL, |v| v.label().into(), 190.0);
+                    if ui.button(tr!("Probar", "Play")).clicked() {
+                        crate::platform::sys::preview_toast_sound(c.toast.sound_success, c.toast.sound_success_file.as_deref(), c.toast.sound_volume, false);
+                    }
+                });
+                ui.end_row();
+                if c.toast.sound_success == ToastSoundKind::CustomFile {
+                    ui.label("");
+                    ui.horizontal(|ui| {
+                        let shown = c.toast.sound_success_file.as_ref().and_then(|p| p.file_name()).and_then(|n| n.to_str()).unwrap_or(tr!("Ninguna", "None"));
+                        let clear_w = button_width(ui, tr!("Quitar", "Clear"));
+                        let pick_w = button_width(ui, tr!("Examinar…", "Browse…"));
+                        ui.add_sized([fit(ui, 165.0, clear_w + pick_w), 22.0], egui::Label::new(shown).truncate());
+                        if ui.button(tr!("Examinar…", "Browse…")).clicked()
+                            && let Some(file) = file_dialog(frame).add_filter("Audio", &["wav", "mp3", "m4a", "flac", "wma"]).pick_file()
+                        {
+                            c.toast.sound_success_file = Some(file);
+                        }
+                        if ui.add_enabled(c.toast.sound_success_file.is_some(), Button::new(tr!("Quitar", "Clear"))).clicked() {
+                            c.toast.sound_success_file = None;
+                        }
+                    });
+                    ui.end_row();
+                }
+                ui.label(tr!("Sonido de error", "Error Sound"));
+                ui.horizontal(|ui| {
+                    combo(ui, "popup_snd_err", &mut c.toast.sound_error, &ToastSoundKind::ALL, |v| v.label().into(), 190.0);
+                    if ui.button(tr!("Probar", "Play")).clicked() {
+                        crate::platform::sys::preview_toast_sound(c.toast.sound_error, c.toast.sound_error_file.as_deref(), c.toast.sound_volume, true);
+                    }
+                });
+                ui.end_row();
+                if c.toast.sound_error == ToastSoundKind::CustomFile {
+                    ui.label("");
+                    ui.horizontal(|ui| {
+                        let shown = c.toast.sound_error_file.as_ref().and_then(|p| p.file_name()).and_then(|n| n.to_str()).unwrap_or(tr!("Ninguna", "None"));
+                        let clear_w = button_width(ui, tr!("Quitar", "Clear"));
+                        let pick_w = button_width(ui, tr!("Examinar…", "Browse…"));
+                        ui.add_sized([fit(ui, 165.0, clear_w + pick_w), 22.0], egui::Label::new(shown).truncate());
+                        if ui.button(tr!("Examinar…", "Browse…")).clicked()
+                            && let Some(file) = file_dialog(frame).add_filter("Audio", &["wav", "mp3", "m4a", "flac", "wma"]).pick_file()
+                        {
+                            c.toast.sound_error_file = Some(file);
+                        }
+                        if ui.add_enabled(c.toast.sound_error_file.is_some(), Button::new(tr!("Quitar", "Clear"))).clicked() {
+                            c.toast.sound_error_file = None;
+                        }
+                    });
+                    ui.end_row();
+                }
+                ui.label(tr!("Volumen", "Volume"));
+                let mut vol_pct = (c.toast.sound_volume * 100.0).round();
+                if ui.add(egui::Slider::new(&mut vol_pct, 0.0..=100.0).suffix("%").fixed_decimals(0)).changed() {
+                    c.toast.sound_volume = (vol_pct / 100.0).clamp(0.0, 1.0);
+                }
+                ui.end_row();
+            });
+        }
+    });
 }
 
 /// OBS-style device picker: "(Por defecto)", "Deshabilitado" or a specific device.
@@ -6590,6 +7114,7 @@ mod tests {
             SettingsPage::General,
             SettingsPage::Output,
             SettingsPage::ReplayBuffer,
+            SettingsPage::Popup,
             SettingsPage::Audio,
             SettingsPage::Video,
             SettingsPage::Hotkeys,
@@ -7641,5 +8166,51 @@ mod tests {
         app.toggle_capture_visibility();
         assert_eq!(app.config.hide_from_capture, initial);
         assert_eq!(app.settings.as_ref().unwrap().draft.hide_from_capture, initial);
+    }
+
+    #[test]
+    fn narrow_meter_and_popup_subtabs_never_panic_or_elide() {
+        let _language = LANGUAGE.lock().unwrap_or_else(|e| e.into_inner());
+        let ctx = egui::Context::default();
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.allocate_ui(vec2(1.0, 24.0), |ui| {
+                meter(ui, [-12.0, -12.0], [-6.0, -6.0], false);
+            });
+        });
+        let subtabs = [
+            PopupSubTab::Layout,
+            PopupSubTab::Backdrop,
+            PopupSubTab::LogoText,
+            PopupSubTab::Motion,
+            PopupSubTab::Sound,
+        ];
+        for language in [Language::English, Language::Vietnamese, Language::German, Language::Russian] {
+            i18n::set(language);
+            for subtab in subtabs {
+                let mut app = test_app();
+                app.settings = Some(SettingsDialog { draft: Config::default(), page: SettingsPage::Popup, capturing: None });
+                let c = egui::Context::default();
+                apply_theme(&c);
+                apply_language(&c, Some(language), crate::platform::sys::ui_fonts(), crate::platform::sys::cjk_font);
+                c.data_mut(|d| d.insert_temp(egui::Id::unique("popup_settings_subtab"), subtab));
+                let frame = eframe::Frame::_new_kittest();
+                let mut shapes = Vec::new();
+                for _ in 0..3 {
+                    let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 720.0))), ..Default::default() };
+                    let mut output = c.run_ui(input, |ui| app.settings_dialog(ui.ctx(), &frame));
+                    output.textures_delta.clear();
+                    shapes = output.shapes;
+                }
+                let mut pending: Vec<egui::Shape> = shapes.into_iter().map(|s| s.shape).collect();
+                while let Some(shape) = pending.pop() {
+                    match shape {
+                        egui::Shape::Vec(inner) => pending.extend(inner),
+                        egui::Shape::Text(t) => assert!(!t.galley.elided, "{language:?} popup {:?}: {:?} elided", subtab as u8, t.galley.text()),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        i18n::set(Language::Spanish);
     }
 }

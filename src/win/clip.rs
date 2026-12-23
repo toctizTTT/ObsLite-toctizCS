@@ -7,9 +7,9 @@ use windows::Win32::Media::MediaFoundation::{
     IMF2DBuffer2, IMFMediaType, IMFSample, IMFSourceReader, MF2DBuffer_LockFlags_Read,
     MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE,
     MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, MF_SOURCE_READER_FIRST_VIDEO_STREAM,
-    MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED, MF_SOURCE_READERF_ENDOFSTREAM, MF_VERSION,
+    MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED, MF_SOURCE_READERF_ENDOFSTREAM,
     MFCreateAttributes, MFCreateMediaType, MFCreateSourceReaderFromURL, MFMediaType_Video,
-    MFSTARTUP_FULL, MFShutdown, MFStartup, MFVideoFormat_RGB32,
+    MFVideoFormat_RGB32,
 };
 use windows::Win32::System::Com::StructuredStorage::{
     PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0,
@@ -19,25 +19,16 @@ use windows::Win32::System::Variant::VT_I8;
 use windows::core::{GUID, HSTRING, Interface};
 
 /// Scoped Media Foundation initialization for a worker/player thread (start once, shutdown on drop).
-pub struct MfSession {
-    _private: (),
-}
+pub struct MfSession(super::mf::Media);
 
 impl MfSession {
     pub fn start() -> Result<Self, String> {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-            MFStartup(MF_VERSION, MFSTARTUP_FULL).map_err(|e| format!("MFStartup: {e}"))?;
         }
-        Ok(Self { _private: () })
-    }
-}
-
-impl Drop for MfSession {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = MFShutdown();
-        }
+        super::mf::Media::start()
+            .map(Self)
+            .map_err(|e| format!("MFStartup: {e}"))
     }
 }
 
@@ -107,6 +98,9 @@ unsafe fn extract_sample_rgba(
     stride: i32,
     max_width: u32,
 ) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
+    if width == 0 || height == 0 {
+        return Ok(None);
+    }
     unsafe {
         let buffer = sample.ConvertToContiguousBuffer().map_err(|e| format!("ContiguousBuffer: {e}"))?;
         if let Ok(two_d) = buffer.cast::<IMF2DBuffer2>() {
@@ -179,13 +173,14 @@ unsafe fn open_source_reader(path: &Path) -> Result<(IMFSourceReader, u32, u32, 
 /// Persistent single-file Media Foundation reader for smooth 24–30 FPS Clip Editor playback & seeking.
 /// Dropping this struct closes `IMFSourceReader` and releases the Windows file handle immediately.
 pub struct PersistentClipReader {
-    _mf: MfSession,
     reader: IMFSourceReader,
     width: u32,
     height: u32,
     stride: i32,
     max_width: u32,
     last_emitted_ms: Option<u64>,
+    // Dropped last so `IMFSourceReader` always releases before `MFShutdown()`.
+    _mf: MfSession,
 }
 
 impl PersistentClipReader {
@@ -193,13 +188,13 @@ impl PersistentClipReader {
         let mf = MfSession::start()?;
         let (reader, width, height, stride) = unsafe { open_source_reader(path)? };
         Ok(Self {
-            _mf: mf,
             reader,
             width,
             height,
             stride,
             max_width,
             last_emitted_ms: None,
+            _mf: mf,
         })
     }
 

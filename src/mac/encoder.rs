@@ -188,7 +188,7 @@ impl Encoder {
     }
 
     pub fn is_hardware(&self) -> bool {
-        true
+        self.inner.hardware
     }
 
     /// Takes a captured frame (ScreenCaptureKit's, in GPU memory) as the newest, without copying

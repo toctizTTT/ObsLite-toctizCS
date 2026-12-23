@@ -1235,6 +1235,11 @@ impl ClipsState {
 
     fn editor_modal(&mut self, ctx: &egui::Context, pal: ThemePalette, _action: &mut ClipsAction, frosted: bool) {
         let Some(mut ed) = self.editor.take() else { return };
+        if ed.player.is_none() && !ed.trimming {
+            let player = ClipPlayer::start(ed.path.clone(), ed.start_ms, ed.end_ms, ctx.clone());
+            player.seek(ed.playhead_ms, true);
+            ed.player = Some(player);
+        }
         ed.poll_player(ctx);
         let mut keep_open = true;
         let mut seek_to: Option<(u64, bool)> = None;

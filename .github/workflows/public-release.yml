@@ -40,8 +40,12 @@ jobs:
       - name: Package release assets
         id: pkg
         shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag_name }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag_name }}" } else { "${{ github.ref_name }}" }
+          $tag = if ($env:EVENT_NAME -eq "workflow_dispatch") { $env:INPUT_TAG } else { $env:REF_NAME }
           if (-not $tag) { throw "Missing tag name" }
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           $exeOut = "dist/obs-lite-windows-x64.exe"
@@ -63,15 +67,18 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PKG_TAG: ${{ steps.pkg.outputs.tag }}
+          PKG_ZIP: ${{ steps.pkg.outputs.zip }}
+          TARGET_SHA: ${{ github.sha }}
         run: |
-          $tag = "${{ steps.pkg.outputs.tag }}"
-          $zip = "${{ steps.pkg.outputs.zip }}"
+          $tag = $env:PKG_TAG
+          $zip = $env:PKG_ZIP
           $notes = @(
             "## Obs Lite $tag (Windows x64)"
             ""
-            "- **Spatial Glass UI** with 6 built-in themes (Obsidian Frost, Twilight Glass, Nordic Slate, Matcha Carbon, Espresso Amber, Classic Yami Glass) + optional Glass Blur toggle"
-            "- **Smooth 30 FPS Clip Editor** with persistent Media Foundation reader, instant timeline scrub, Space / Arrow shortcuts, and safe lossless MP4 trim"
-            "- **Low-overhead Tray & Idle mode**: pauses idle preview/webcam & skips RNNoise when muted for Intel HD iGPUs and 8 GB laptops"
+            "- **Custom Win32 Pop-up Studio (Settings -> Pop-up)**: 5 presets (Spatial Glass, Steam Pill, Minimal Bar, Image Card, Cyber Dark), 6 screen positions, custom background image & blur, Logo/Monogram shapes, custom TTF/OTF fonts, 60 FPS animations, countdown progress bar, and built-in WAV synth + custom audio playback"
+            "- **Multi-event Pop-ups**: live triggers for Replay Saved, Screenshot, Recording Start/Finish, and Errors with dynamic variables (`{file}`, `{duration}`, `{size}`, `{clock}`, `{folder}`) and JSON preset import/export"
+            "- **12 Audit & Stability Fixes**: safer atomic lossless MP4 trim rename on Windows, narrow-rect DPI/meter/panel clamp guards, proper Exit quitting from Controls dock, Media Foundation reader drop order & camera shutdown guards, and live Theme preview in Settings"
             "- Single self-contained executable (obs-lite-windows-x64.exe), zero external runtime dependencies (check-runtime.ps1 verified)"
           ) -join "`n"
           $exists = $false
@@ -82,5 +89,5 @@ jobs:
           if ($exists) {
             gh release upload $tag dist/obs-lite-windows-x64.exe $zip dist/SHA256SUMS.txt --clobber
           } else {
-            gh release create $tag dist/obs-lite-windows-x64.exe $zip dist/SHA256SUMS.txt --target "${{ github.sha }}" --title "Obs Lite $tag (Windows x64)" --notes $notes
+            gh release create $tag dist/obs-lite-windows-x64.exe $zip dist/SHA256SUMS.txt --target "$env:TARGET_SHA" --title "Obs Lite $tag (Windows x64)" --notes $notes
           }

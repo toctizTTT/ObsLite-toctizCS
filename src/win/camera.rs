@@ -117,17 +117,26 @@ fn explain(e: &windows::core::Error) -> String {
 }
 
 fn capture_loop(device: &str, shared: &CameraShared, repaint: Option<&eframe::egui::Context>) -> windows::core::Result<()> {
+    struct SourceShutdown(IMFMediaSource);
+    impl Drop for SourceShutdown {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = self.0.Shutdown();
+            }
+        }
+    }
+
     let not_found = || windows::core::Error::new(windows::core::HRESULT(-1), tr!("cámara no encontrada", "camera not found"));
     let activate = devices()?.into_iter().find(|a| link(a).as_deref() == Some(device)).ok_or_else(not_found)?;
     unsafe {
-        let source: IMFMediaSource = activate.ActivateObject()?;
+        let source = SourceShutdown(activate.ActivateObject()?);
         let mut attributes = None;
         MFCreateAttributes(&mut attributes, 1)?;
         let attributes = attributes.expect("MFCreateAttributes returned nothing");
         // Lets the reader convert whatever the camera delivers (YUY2, NV12, MJPG…) to RGB32. The
         // advanced converter takes about a quarter of the CPU of the simple one.
         attributes.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1)?;
-        let reader = MFCreateSourceReaderFromMediaSource(&source, &attributes)?;
+        let reader = MFCreateSourceReaderFromMediaSource(&source.0, &attributes)?;
         let stream = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
 
         let mut natives = Vec::new();
@@ -164,6 +173,9 @@ fn capture_loop(device: &str, shared: &CameraShared, repaint: Option<&eframe::eg
                 keep_colours(&reader, stream);
             }
             let Some(sample) = sample else { continue };
+            if width == 0 || height == 0 {
+                continue;
+            }
             // Never read past the picture: a sample that is not the size expected is skipped.
             let needed = width as usize * 4 * height as usize;
             let buffer = sample.ConvertToContiguousBuffer()?;
@@ -203,8 +215,8 @@ fn capture_loop(device: &str, shared: &CameraShared, repaint: Option<&eframe::eg
             }
             spare = shared.deliver(CameraFrame { width, height, bgra }, repaint).unwrap_or_default();
         }
-        // Releases the camera (its light goes off).
-        let _ = source.Shutdown();
+        // Explicitly release reader before `source` shuts down on drop.
+        drop(reader);
     }
     Ok(())
 }
