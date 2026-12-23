@@ -25,13 +25,13 @@ use crate::clips::{ClipsAction, ClipsState};
 use crate::platform::encoder::{Encoder, Outputs, PendingFile};
 use crate::config::{
     AUDIO_BITRATES_KBPS, BackgroundMode, Config, EncoderPreference, EncoderPreset, HOTKEY_ACTIONS, Hotkeys, MAX_VOLUME,
-    ProcessPriority, Quality, RateControl, Region, Resolution, SECONDS_MOVE_UP, ToastCorner, WindowPlace,
+    ProcessPriority, Quality, RateControl, Region, ReplayProfile, Resolution, SECONDS_MOVE_UP, ToastCorner, WindowPlace,
     estimate_replay_ram_mb, sanitize_replay_prefix,
 };
 use crate::hotkeys::{self, Binding, GlobalHotkeys};
 use crate::i18n::{self, Language, tr};
 use crate::tray::{Tray, TrayCommand, TrayState};
-use crate::update::{self, Release};
+use crate::update;
 
 const DOCK_HEIGHT: f32 = 236.0;
 
@@ -63,8 +63,6 @@ const YELLOW_DIM: Color32 = Color32::from_rgb(0x6E, 0x52, 0x0D);
 const GREEN_DIM: Color32 = Color32::from_rgb(0x17, 0x64, 0x1E);
 /// The font family of titles: Segoe UI Semibold on Windows, the normal font elsewhere.
 const TITLE_FONT: &str = "title";
-/// Widest the update dialog gets, in points; its texts wrap within it.
-const MAX_DIALOG_WIDTH: f32 = 440.0;
 
 /// What was chosen in the + menu of the Sources dock.
 enum AddChoice {
@@ -161,22 +159,6 @@ enum RecState {
 
 /// A recording in progress (the session may also be running for the replay buffer).
 struct Recording;
-
-/// Updating this copy with the new release's installer (Windows, installed copies only).
-#[cfg_attr(not(windows), allow(dead_code))]
-enum Updating {
-    No,
-    /// The installer is being downloaded and checked; then Obs Lite closes to run it.
-    Downloading(Receiver<Result<PathBuf, String>>),
-    /// Why it could not be done; the dialog then links to the website instead.
-    Failed(String),
-}
-
-struct UpdateCheck {
-    result: Receiver<Result<Option<Release>, String>>,
-    /// A requested check reports its outcome and ignores “Don't remind me”.
-    manual: bool,
-}
 
 struct Status {
     text: String,
@@ -385,12 +367,6 @@ pub struct App {
     clips: ClipsState,
     /// Clip paths created in this session (marked `NEW` in the Clips library).
     saved_clips_session: HashSet<PathBuf>,
-    /// A newer release, once an update check has answered.
-    update: Option<Release>,
-    update_check: Option<UpdateCheck>,
-    /// The dialog telling of `update` is open.
-    update_dialog: bool,
-    updating: Updating,
     /// Recordings to repair since the last start (see `repair_recordings`), and the one being
     /// repaired now.
     to_repair: VecDeque<PathBuf>,
@@ -504,10 +480,6 @@ impl App {
             workspace: WorkspaceTab::Studio,
             clips: ClipsState::default(),
             saved_clips_session: HashSet::new(),
-            update: None,
-            update_check: None,
-            update_dialog: false,
-            updating: Updating::No,
             to_repair: VecDeque::new(),
             repairing: None,
             jobs: Vec::new(),
@@ -541,10 +513,6 @@ impl App {
         // An installer downloaded by the last update has been run by now.
         #[cfg(windows)]
         let _ = std::fs::remove_file(update::installer_path());
-        // The Flatpak has no network access, for privacy; Linux users follow the Releases page.
-        if cfg!(windows) && app.config.check_updates {
-            app.check_for_updates(&cc.egui_ctx, false);
-        }
         let commands = app.tray_commands.clone();
         match Tray::new(&cc.egui_ctx, crate::ICON_RGBA, 64, move |c| commands.lock().unwrap().push(c)) {
             Ok(tray) => app.tray = Some(tray),
@@ -1543,26 +1511,7 @@ impl App {
         });
     }
 
-    /// Checks in the background, including when the automatic start-up check is disabled.
-    fn check_for_updates(&mut self, ctx: &egui::Context, manual: bool) {
-        if manual {
-            self.set_status(tr!("Buscando actualizaciones…", "Checking for updates…"), None, false);
-        }
-        if let Some(check) = &mut self.update_check {
-            // Reuse a pending start-up request instead of making a second GitHub request.
-            check.manual |= manual;
-            return;
-        }
-        let (tx, rx) = mpsc::channel();
-        let ctx = ctx.clone();
-        thread::spawn(move || {
-            let _ = tx.send(update::newer_release());
-            ctx.request_repaint();
-        });
-        self.update_check = Some(UpdateCheck { result: rx, manual });
-    }
-
-    /// Takes a listing of sources and applications that finished since the last frame. The
+    /// Saves the newest frame of the current source as a PNG in the recordings folder.
     /// first one picks the saved source and starts what needed the lists; a failed one (the
     /// Screen Recording permission) is said in the status bar.
     #[cfg(target_os = "macos")]
@@ -1619,61 +1568,6 @@ impl App {
             // The desktop gave them no key: nothing could ever let Mic/Aux through.
             self.set_push_to_talk(false);
             self.set_status(tr!("Pulsar para hablar no tiene tecla en el escritorio: Mic/Aux se oye siempre", "Push-to-Talk has no key on the desktop: Mic/Aux is always heard"), None, true);
-        }
-        if let Some(check) = &self.update_check {
-            let result = match check.result.try_recv() {
-                Ok(result) => Some(result),
-                Err(mpsc::TryRecvError::Empty) => None,
-                Err(mpsc::TryRecvError::Disconnected) => Some(Err(tr!("La búsqueda de actualizaciones se detuvo.", "The update check stopped.").to_owned())),
-            };
-            if let Some(result) = result {
-                let manual = self.update_check.take().unwrap().manual;
-                match result {
-                    // The release being downloaded is the one installed; a check meanwhile changes nothing.
-                    Ok(_) if matches!(self.updating, Updating::Downloading(_)) => {}
-                    Ok(mut release) => {
-                        // Only a copy where the installer put it can be updated by the installer.
-                        if let Some(release) = &mut release
-                            && !update::installed()
-                        {
-                            release.installer = None;
-                        }
-                        self.update_dialog = release.as_ref().is_some_and(|r| manual || self.config.skipped_version.as_ref() != Some(&r.version));
-                        if manual && release.is_none() {
-                            self.set_status(tr!("Obs Lite está actualizado.", "Obs Lite is up to date."), None, false);
-                        } else if manual && self.status.as_ref().is_some_and(|s| s.text == tr!("Buscando actualizaciones…", "Checking for updates…")) {
-                            // The dialog opens, and the status bar's link names the new version.
-                            self.status = None;
-                        }
-                        self.update = release;
-                        if matches!(self.updating, Updating::Failed(_)) {
-                            self.updating = Updating::No;
-                        }
-                    }
-                    Err(e) if manual => self.set_status(tr!("No se pudieron buscar actualizaciones: {}", "Could not check for updates: {}", e), None, true),
-                    Err(_) => {} // An offline start-up check stays quiet.
-                }
-            }
-        }
-        if let Updating::Downloading(rx) = &self.updating
-            && let Ok(result) = rx.try_recv()
-        {
-            self.updating = match result {
-                // Started from a hotkey or the tray while downloading: closing would end it.
-                Ok(_) if self.is_session_active() => Updating::Failed(
-                    tr!("Detén la grabación y el búfer de repetición primero.", "Stop the recording and the replay buffer first.").to_owned(),
-                ),
-                Ok(msi) => {
-                    #[cfg(windows)]
-                    update::install_on_exit(msi);
-                    #[cfg(not(windows))]
-                    let _ = msi;
-                    self.quitting = true;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                    Updating::No
-                }
-                Err(e) => Updating::Failed(tr!("No se pudo descargar la actualización: {}", "Could not download the update: {}", e)),
-            };
         }
         let commands: Vec<TrayCommand> = self.tray_commands.lock().unwrap().drain(..).collect();
         for command in commands {
@@ -2128,17 +2022,6 @@ impl App {
                 }
             });
             ui.menu_button(tr!("Ayuda", "Help"), |ui| {
-                if cfg!(windows) {
-                    let label = if self.update_check.is_some() {
-                        tr!("Buscando actualizaciones…", "Checking for updates…")
-                    } else {
-                        tr!("Buscar actualizaciones…", "Check for updates…")
-                    };
-                    if ui.add_enabled(!matches!(self.updating, Updating::Downloading(_)), Button::new(label)).clicked() {
-                        self.check_for_updates(ui.ctx(), true);
-                        ui.close();
-                    }
-                }
                 let hint = tr!(
                     "Abre un informe nuevo en GitHub con la versión y el sistema ya escritos.",
                     "Opens a new report on GitHub with the version and system already filled in."
@@ -2750,13 +2633,6 @@ impl App {
                 ui.spacing_mut().item_spacing.x = 14.0;
                 self.recording_indicator(ui);
                 ui.label(RichText::new(format!("CPU: {:.1}%", self.cpu.percent)).small().color(TEXT_MUTED));
-                if let Some(release) = &self.update {
-                    let text = tr!("Nueva versión {} disponible", "New version {} available", release.version);
-                    let link = clickable_text(ui, egui::Label::new(RichText::new(text).small().color(PRIMARY_LIGHT).underline()));
-                    if link.clicked() {
-                        self.update_dialog = true;
-                    }
-                }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     let Some(status) = &self.status else { return };
                     let color = if status.error { RED } else { TEXT_MUTED };
@@ -3029,104 +2905,6 @@ impl App {
             None => {}
         }
     }
-
-    /// Waits for the settings dialog to close: OK there would save its older copy of the config.
-    fn update_dialog(&mut self, ctx: &egui::Context) {
-        let Some(release) = self.update.as_ref().filter(|_| self.update_dialog && self.settings.is_none()) else { return };
-        // An installed copy can update itself; a portable one, or after a failure, gets the website.
-        let installer = release.installer.as_ref();
-        let downloading = matches!(self.updating, Updating::Downloading(_));
-        let busy = self.is_session_active();
-        let mut skip = false;
-        let mut start = None;
-        let response = egui::Modal::new(egui::Id::unique("update"))
-            .frame(egui::Frame::new().fill(GREY7).stroke(Stroke::new(1.0, GREY4)).corner_radius(6).inner_margin(16))
-            .show(ctx, |ui| {
-                // Long texts (an error from Windows) wrap instead of widening the dialog.
-                ui.set_max_width(MAX_DIALOG_WIDTH);
-                ui.label(title_text(ui, tr!("Nueva versión disponible", "New version available"), 17.0));
-                ui.add_space(8.0);
-                ui.label(tr!(
-                    "Ya está disponible Obs Lite {}. Tienes la {}.",
-                    "Obs Lite {} is available. You have {}.",
-                    release.version,
-                    env!("CARGO_PKG_VERSION")
-                ));
-                match &self.updating {
-                    Updating::Failed(e) => {
-                        ui.add_space(6.0);
-                        ui.label(RichText::new(e).color(RED));
-                    }
-                    _ if installer.is_some() => {
-                        ui.add_space(6.0);
-                        ui.label(RichText::new(tr!("Obs Lite se cierra, se actualiza y se vuelve a abrir.", "Obs Lite closes, updates and opens again.")).color(TEXT_MUTED));
-                    }
-                    _ => {}
-                }
-                ui.add_space(14.0);
-                // The buttons, the widest row, set the dialog's width (it differs by language).
-                ui.horizontal(|ui| {
-                    ui.add_enabled_ui(!downloading, |ui| {
-                        if ui.add(Button::new(tr!("No recordar", "Don't remind me")).min_size(vec2(0.0, 26.0))).clicked() {
-                            skip = true;
-                            ui.close();
-                        }
-                        if ui.add(Button::new(tr!("Cerrar", "Close")).min_size(vec2(90.0, 26.0))).clicked() {
-                            ui.close();
-                        }
-                    });
-                    match installer.filter(|_| !matches!(self.updating, Updating::Failed(_))) {
-                        Some(installer) => {
-                            let text = if downloading { tr!("Descargando…", "Downloading…") } else { tr!("Actualizar ahora", "Update now") };
-                            let button = Button::new(RichText::new(text).color(Color32::WHITE)).fill(PRIMARY).min_size(vec2(90.0, 26.0));
-                            let mut response = ui.add_enabled(!downloading && !busy, button);
-                            if busy {
-                                response = response.on_disabled_hover_text(tr!(
-                                    "Detén la grabación y el búfer de repetición primero.",
-                                    "Stop the recording and the replay buffer first."
-                                ));
-                            }
-                            if response.clicked() {
-                                start = Some(installer.clone());
-                            }
-                            // For whoever prefers to download it themselves.
-                            let web = ui.add_enabled(!downloading, Button::new(tr!("Web", "Web")).min_size(vec2(0.0, 26.0)));
-                            if web.on_hover_text(update::download_page()).clicked() {
-                                open_url(update::download_page());
-                                ui.close();
-                            }
-                        }
-                        None => {
-                            let download = Button::new(RichText::new(tr!("Descargar", "Download")).color(Color32::WHITE)).fill(PRIMARY);
-                            if ui.add(download.min_size(vec2(90.0, 26.0))).on_hover_text(update::download_page()).clicked() {
-                                open_url(update::download_page());
-                                ui.close();
-                            }
-                        }
-                    }
-                });
-            });
-        if skip {
-            self.config.skipped_version = Some(release.version.clone());
-            let _ = self.config.save();
-        }
-        #[cfg(windows)]
-        if let Some(installer) = start {
-            let (tx, rx) = mpsc::channel();
-            let ctx = ctx.clone();
-            thread::spawn(move || {
-                let _ = tx.send(update::download(&installer));
-                ctx.request_repaint();
-            });
-            self.updating = Updating::Downloading(rx);
-        }
-        #[cfg(not(windows))]
-        let _ = start;
-        // While downloading, Escape or a click outside does not close it: it closes Obs Lite.
-        if response.should_close() && !downloading {
-            self.update_dialog = false;
-        }
-    }
 }
 
 /// Opens a web page in the default browser.
@@ -3198,9 +2976,6 @@ fn settings_page(ui: &mut egui::Ui, dialog: &mut SettingsDialog, system: &[Devic
                         ),
                     );
                     ui.checkbox(&mut c.start_with_windows, tr!("Iniciar con Windows (minimizado)", "Start with Windows (minimized)"));
-                    ui.end_row();
-                    ui.label(tr!("Actualizaciones", "Updates"));
-                    ui.checkbox(&mut c.check_updates, tr!("Buscar versiones nuevas al iniciar", "Check for new versions at startup"));
                     ui.end_row();
                     label_tip(
                         ui,
@@ -3320,6 +3095,41 @@ fn settings_page(ui: &mut egui::Ui, dialog: &mut SettingsDialog, system: &[Devic
             });
         }
         SettingsPage::ReplayBuffer => {
+            group_title(ui, tr!("Perfil de rendimiento", "Hardware Profile"));
+            let active_profile = ReplayProfile::detect(c);
+            ui.horizontal_wrapped(|ui| {
+                for profile in ReplayProfile::PRESETS {
+                    let selected = active_profile == profile;
+                    let btn = Button::new(RichText::new(profile.label()).small().color(if selected { Color32::WHITE } else { TEXT_LIGHT }))
+                        .fill(if selected { PRIMARY } else { GREY6 })
+                        .min_size(vec2(0.0, 24.0));
+                    if ui.add(btn).on_hover_text(profile.hint()).clicked() {
+                        profile.apply_to(c);
+                    }
+                }
+            });
+            ui.add_space(3.0);
+            ui.add(
+                egui::Label::new(
+                    RichText::new(tr!("Activo: {}", "Active: {}", active_profile.label()))
+                        .small()
+                        .color(if active_profile == ReplayProfile::Custom { YELLOW } else { GREEN }),
+                )
+                .wrap(),
+            );
+            ui.add(egui::Label::new(RichText::new(active_profile.hint()).small().color(TEXT_MUTED)).wrap());
+            ui.add(
+                egui::Label::new(
+                    RichText::new(tr!(
+                        "Elige un perfil según la potencia del PC (ajusta resolución, FPS, Bitrate, duración del Replay y Max RAM sin cambiar carpetas ni atajos).",
+                        "Pick a ready-made preset by PC tier (adjusts Video resolution/FPS, Bitrate, Replay duration, and Max RAM without changing your folders or hotkeys)."
+                    ))
+                    .small()
+                    .color(TEXT_MUTED),
+                )
+                .wrap(),
+            );
+            ui.add_space(8.0);
             group_title(ui, "Replay Buffer");
             grid("replay").show(ui, |ui| {
                 label_tip(
@@ -3506,12 +3316,12 @@ fn settings_page(ui: &mut egui::Ui, dialog: &mut SettingsDialog, system: &[Devic
                     ui,
                     tr!("Valores comunes de FPS", "Common FPS Values"),
                     tr!(
-                        "Elige 30/60/120 FPS o ajusta un valor exacto (15–240 FPS) para grabación y Replay Buffer.",
-                        "Pick a common preset (30/60/120) or type any target rate between 15 and 240 FPS."
+                        "Elige 30/45/60/120 FPS o ajusta un valor exacto (15–240 FPS) para grabación y Replay Buffer.",
+                        "Pick a common preset (30/45/60/120) or type any target rate between 15 and 240 FPS."
                     ),
                 );
                 ui.horizontal(|ui| {
-                    combo(ui, "fps", &mut c.fps, &[30, 60, 120], |f| f.to_string(), 110.0);
+                    combo(ui, "fps", &mut c.fps, &[30, 45, 60, 120], |f| f.to_string(), 110.0);
                     ui.add(egui::DragValue::new(&mut c.fps).range(15..=240).suffix(" fps"));
                 });
                 ui.end_row();
@@ -3904,7 +3714,6 @@ impl eframe::App for App {
                 .show(ui, |ui| self.preview_area(ui));
         }
         self.settings_dialog(&ctx, frame);
-        self.update_dialog(&ctx);
         // The meters were just updated: a sound that woke the window keeps it drawing.
         let wait = if self.hidden { Duration::from_secs(5) } else { repaint_interval(self.timer(), &self.meters) };
         ctx.request_repaint_after(wait);
@@ -5155,10 +4964,6 @@ mod tests {
             workspace: WorkspaceTab::Studio,
             clips: ClipsState::default(),
             saved_clips_session: HashSet::new(),
-            update: None,
-            update_check: None,
-            update_dialog: false,
-            updating: Updating::No,
             to_repair: VecDeque::new(),
             repairing: None,
             jobs: Vec::new(),
@@ -5964,120 +5769,6 @@ mod tests {
     }
 
     #[test]
-    fn a_new_release_opens_the_dialog_unless_skipped() {
-        let ctx = egui::Context::default();
-        let release = Release { version: "9.0.0".into(), installer: None };
-        for (skipped, dialog) in [(None, true), (Some("8.0.0"), true), (Some("9.0.0"), false)] {
-            let mut app = test_app();
-            app.config.skipped_version = skipped.map(str::to_owned);
-            let (tx, rx) = mpsc::channel();
-            tx.send(Ok(Some(release.clone()))).unwrap();
-            app.update_check = Some(UpdateCheck { result: rx, manual: false });
-            app.poll(&ctx);
-            assert_eq!(app.update_dialog, dialog, "skipped version: {skipped:?}");
-            assert_eq!(app.update.as_ref(), Some(&release), "the status bar link is always shown");
-        }
-        let mut app = test_app();
-        let (tx, rx) = mpsc::channel();
-        tx.send(Ok(None)).unwrap();
-        app.update_check = Some(UpdateCheck { result: rx, manual: false });
-        app.poll(&ctx);
-        assert!(!app.update_dialog, "no newer release");
-    }
-
-    #[test]
-    fn a_requested_update_check_reuses_a_pending_check_and_shows_a_skipped_release() {
-        let _language = LANGUAGE.lock().unwrap_or_else(|e| e.into_inner());
-        let ctx = egui::Context::default();
-        let mut app = test_app();
-        app.config.check_updates = false;
-        app.updating = Updating::Failed("previous download failed".into());
-        app.config.skipped_version = Some("9.0.0".into());
-        let (tx, rx) = mpsc::channel();
-        app.update_check = Some(UpdateCheck { result: rx, manual: false });
-        app.check_for_updates(&ctx, true);
-        tx.send(Ok(Some(Release { version: "9.0.0".into(), installer: None }))).unwrap();
-        app.poll(&ctx);
-        assert!(app.update_dialog, "an explicit check shows even a skipped release");
-        assert_eq!(app.update.unwrap().version, "9.0.0", "the pending request was reused");
-        assert!(!app.config.check_updates, "the start-up preference is unchanged");
-        assert_eq!(app.config.skipped_version.as_deref(), Some("9.0.0"));
-        assert!(app.update_check.is_none());
-        assert!(matches!(app.updating, Updating::No), "a fresh result clears an earlier download failure");
-        assert!(app.status.is_none(), "the dialog and the status bar's link name the release, not the status too");
-    }
-
-    #[test]
-    fn an_update_check_answering_during_a_download_keeps_the_release_being_installed() {
-        let ctx = egui::Context::default();
-        let mut app = test_app();
-        let installing = Release { version: "9.0.0".into(), installer: None };
-        (app.update, app.update_dialog) = (Some(installing.clone()), true);
-        let (_download, downloading) = mpsc::channel();
-        app.updating = Updating::Downloading(downloading);
-        let (tx, rx) = mpsc::channel();
-        tx.send(Ok(None)).unwrap();
-        app.update_check = Some(UpdateCheck { result: rx, manual: true });
-        app.poll(&ctx);
-        assert_eq!(app.update.as_ref(), Some(&installing));
-        assert!(app.update_dialog, "the dialog shows the download");
-        assert!(app.update_check.is_none(), "another check can be requested later");
-    }
-
-    #[test]
-    fn a_requested_update_check_reports_success_failure_and_a_stopped_worker() {
-        let _language = LANGUAGE.lock().unwrap_or_else(|e| e.into_inner());
-        i18n::set(Language::English);
-        let ctx = egui::Context::default();
-        for (result, expected, error) in [
-            (Some(Ok(None)), "Obs Lite is up to date.", false),
-            (Some(Err("offline".into())), "Could not check for updates: offline", true),
-            (None, "Could not check for updates: The update check stopped.", true),
-        ] {
-            let mut app = test_app();
-            app.update = Some(Release { version: "9.0.0".into(), installer: None });
-            let (tx, rx) = mpsc::channel();
-            app.update_check = Some(UpdateCheck { result: rx, manual: true });
-            app.poll(&ctx);
-            assert!(app.status.is_none(), "a pending check has no result yet");
-            if let Some(result) = result {
-                tx.send(result).unwrap();
-            }
-            drop(tx);
-            app.poll(&ctx);
-            let status = app.status.unwrap();
-            assert_eq!(status.text, expected);
-            assert_eq!(status.error, error);
-            assert_eq!(app.update.is_some(), error, "a failed check keeps the known release; an up-to-date result clears it");
-            assert!(app.update_check.is_none(), "another check can now be requested");
-        }
-        let mut app = test_app();
-        let (tx, rx) = mpsc::channel();
-        tx.send(Err("offline".into())).unwrap();
-        app.update_check = Some(UpdateCheck { result: rx, manual: false });
-        app.poll(&ctx);
-        assert!(app.status.is_none(), "automatic checks remain quiet on failure");
-        i18n::set(Language::Spanish);
-    }
-
-    #[test]
-    fn a_failed_update_download_is_told() {
-        let _language = LANGUAGE.lock().unwrap_or_else(|e| e.into_inner());
-        i18n::set(Language::English);
-        let ctx = egui::Context::default();
-        let mut app = test_app();
-        let (tx, rx) = mpsc::channel();
-        tx.send(Err("the file does not match its SHA-256".into())).unwrap();
-        app.updating = Updating::Downloading(rx);
-        app.poll(&ctx);
-        match &app.updating {
-            Updating::Failed(e) => assert_eq!(e, "Could not download the update: the file does not match its SHA-256"),
-            _ => panic!("not failed"),
-        }
-        i18n::set(Language::Spanish);
-    }
-
-    #[test]
     fn the_window_place_is_kept_while_shown_normally_and_not_while_minimized() {
         let mut app = test_app();
         let ctx = egui::Context::default();
@@ -6203,14 +5894,11 @@ mod tests {
             // The bundled font (Linux, macOS) and, on Windows, the system's.
             let fonts = if cfg!(windows) { vec![None, crate::platform::sys::ui_fonts()] } else { vec![None] };
             for (width, fonts) in [900.0, 1180.0].into_iter().flat_map(|w| fonts.iter().map(move |f| (w, f.clone()))) {
-                for (update, saved_file) in [(false, false), (true, false), (false, true), (true, true)] {
+                for saved_file in [false, true] {
                     let mut app = test_app();
                     let text = "A long save error or recording path ".repeat(30);
                     app.status = Some(if saved_file { saved(text, PathBuf::from("rec.mp4")) } else { failed(text) });
                     app.cpu.percent = 12.3;
-                    if update {
-                        app.update = Some(Release { version: "10.10.10".into(), installer: None });
-                    }
                     let ctx = egui::Context::default();
                     apply_language(&ctx, Some(language), fonts.clone(), crate::platform::sys::cjk_font);
                     let mut output = None;
@@ -6240,7 +5928,7 @@ mod tests {
                                 // fraction of a point.
                                 let rect = t.galley.rect.translate(t.pos.to_vec2()).shrink(0.5);
                                 assert!(rect.left() >= 10.0 && rect.right() <= width - 10.0 && rect.top() >= 580.0 && rect.bottom() <= 616.0,
-                                    "{language:?}, width {width}, update {update}: {} at {rect:?}", t.galley.text());
+                                    "{language:?}, width {width}: {} at {rect:?}", t.galley.text());
                                 match t.galley.text() {
                                     "00:00:00" => timer = Some(rect),
                                     "CPU: 12.3%" => cpu = Some(rect),
@@ -6296,12 +5984,11 @@ mod tests {
         i18n::set(Language::English);
         let mut app = test_app();
         app.status = Some(saved("Recording saved to 'rec.mp4'".into(), PathBuf::from("rec.mp4")));
-        app.update = Some(Release { version: "10.10.10".into(), installer: None });
         app.cpu.percent = 12.3;
         let mut status_bar = |ui: &mut egui::Ui| {
             egui::Panel::bottom("status").show(ui, |ui| app.status_bar(ui));
         };
-        for link in ["New version 10.10.10 available", "Show in folder", "Recording saved to 'rec.mp4'"] {
+        for link in ["Show in folder", "Recording saved to 'rec.mp4'"] {
             assert_eq!(cursor_over(link, &mut status_bar), egui::CursorIcon::PointingHand, "{link}");
         }
         // A text that does nothing does not look like a link (it can still be selected).
@@ -6312,73 +5999,6 @@ mod tests {
         let frame = eframe::Frame::_new_kittest();
         let cursor = cursor_over("Report a bug", |ui: &mut egui::Ui| app.settings_dialog(ui.ctx(), &frame));
         assert_eq!(cursor, egui::CursorIcon::PointingHand);
-        i18n::set(Language::Spanish);
-    }
-
-    #[test]
-    fn update_dialog_buttons_stay_inside_it_in_every_language() {
-        let _language = LANGUAGE.lock().unwrap_or_else(|e| e.into_inner());
-        let installer = crate::update::Installer { url: "https://example.com".into(), sha256: String::new() };
-        let error = "Could not download the update: ".to_owned() + &"a long message from Windows ".repeat(8);
-        let cases = |l| [(l, None, false), (l, Some(installer.clone()), false), (l, Some(installer.clone()), true)];
-        for (language, installer, failed) in Language::ALL.into_iter().flat_map(cases) {
-            i18n::set(language);
-            let mut app = test_app();
-            if failed {
-                app.updating = Updating::Failed(error.clone());
-            }
-            let can_update = installer.is_some() && !failed;
-            app.update = Some(Release { version: "10.10.10".into(), installer });
-            app.update_dialog = true;
-            let ctx = egui::Context::default();
-            let input = || egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 720.0))),
-                ..Default::default()
-            };
-            // The first passes size the dialog.
-            let mut shapes = Vec::new();
-            for _ in 0..3 {
-                let mut output = ctx.run_ui(input(), |ui| app.update_dialog(ui.ctx()));
-                output.textures_delta.clear(); // no renderer
-                shapes = output.shapes;
-            }
-            let mut flat = Vec::new();
-            let mut pending: Vec<egui::Shape> = shapes.into_iter().map(|c| c.shape).collect();
-            while let Some(shape) = pending.pop() {
-                match shape {
-                    egui::Shape::Vec(inner) => pending.extend(inner),
-                    shape => flat.push(shape),
-                }
-            }
-            let title = tr!("Nueva versión disponible", "New version available");
-            let title_pos = flat
-                .iter()
-                .find_map(|s| match s {
-                    egui::Shape::Text(t) if t.galley.text() == title => Some(t.pos),
-                    _ => None,
-                })
-                .expect("dialog title drawn");
-            // All but the backdrop and the frame, the shapes around the title.
-            let left = flat
-                .iter()
-                .map(egui::Shape::visual_bounding_rect)
-                .filter(|r| r.is_positive() && !r.contains(title_pos))
-                .map(|r| r.min.x)
-                .fold(f32::INFINITY, f32::min);
-            assert!(left >= title_pos.x - 0.5, "{language:?}: something starts at x = {left}, left of the title at {}", title_pos.x);
-            let update_now = tr!("Actualizar ahora", "Update now");
-            let drawn = flat.iter().any(|s| matches!(s, egui::Shape::Text(t) if t.galley.text() == update_now));
-            assert_eq!(drawn, can_update, "{language:?}: Update now is offered only with an installer, and not after a failure");
-            // Nor does anything stick out of the width the dialog is kept to.
-            let right = flat
-                .iter()
-                .map(egui::Shape::visual_bounding_rect)
-                .filter(|r| r.is_positive() && !r.contains(title_pos))
-                .map(|r| r.max.x)
-                .fold(f32::NEG_INFINITY, f32::max);
-            let width = right - title_pos.x;
-            assert!(width <= MAX_DIALOG_WIDTH + 0.5, "{language:?}: the dialog content is {width} wide");
-        }
         i18n::set(Language::Spanish);
     }
 

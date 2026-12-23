@@ -118,10 +118,11 @@ pub enum Resolution {
     P1440,
     P1080,
     P720,
+    P540,
 }
 
 impl Resolution {
-    pub const ALL: [Self; 4] = [Self::Native, Self::P1440, Self::P1080, Self::P720];
+    pub const ALL: [Self; 5] = [Self::Native, Self::P1440, Self::P1080, Self::P720, Self::P540];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -129,6 +130,7 @@ impl Resolution {
             Self::P1440 => "1440p",
             Self::P1080 => "1080p",
             Self::P720 => "720p",
+            Self::P540 => "540p",
         }
     }
 
@@ -139,6 +141,7 @@ impl Resolution {
             Self::P1440 => 1440,
             Self::P1080 => 1080,
             Self::P720 => 720,
+            Self::P540 => 540,
         };
         if h <= target {
             return (w & !1, h & !1);
@@ -444,6 +447,191 @@ impl ProcessPriority {
 
 pub const AUDIO_BITRATES_KBPS: [u32; 5] = [128, 160, 192, 256, 320];
 
+/// Ready-to-use hardware-tiered presets for Replay Buffer, Video, and Performance tuning.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ReplayProfile {
+    Weak,
+    LowerMid,
+    Balanced,
+    High,
+    Ultra,
+    #[default]
+    Custom,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ReplayProfileSpec {
+    resolution: Resolution,
+    fps: u32,
+    video_bitrate_kbps: u32,
+    rate_control: RateControl,
+    keyframe_interval_secs: u32,
+    encoder_preset: EncoderPreset,
+    audio_bitrate_kbps: u32,
+    replay_seconds: u32,
+    replay_max_ram_mb: u32,
+    preview_fps: u32,
+    auto_disable_preview_in_tray: bool,
+    process_priority: ProcessPriority,
+}
+
+impl ReplayProfileSpec {
+    fn matches(self, c: &Config) -> bool {
+        c.resolution == self.resolution
+            && c.fps == self.fps
+            && c.video_bitrate_kbps == self.video_bitrate_kbps
+            && c.rate_control == self.rate_control
+            && c.keyframe_interval_secs == self.keyframe_interval_secs
+            && c.encoder_preset == self.encoder_preset
+            && c.audio_bitrate_kbps == self.audio_bitrate_kbps
+            && c.replay_seconds == self.replay_seconds
+            && c.replay_max_ram_mb == self.replay_max_ram_mb
+            && c.preview_fps == self.preview_fps
+            && c.auto_disable_preview_in_tray == self.auto_disable_preview_in_tray
+            && c.process_priority == self.process_priority
+    }
+}
+
+impl ReplayProfile {
+    pub const PRESETS: [Self; 5] = [Self::Weak, Self::LowerMid, Self::Balanced, Self::High, Self::Ultra];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Weak => tr!("Equipo básico (540p30)", "Low-end (540p30)"),
+            Self::LowerMid => tr!("Medio-bajo (720p45)", "Lower-Mid (720p45)"),
+            Self::Balanced => tr!("Medio (1080p60)", "Mid-Range (1080p60)"),
+            Self::High => tr!("Medio-alto (1080p60 HQ)", "Near High (1080p60 HQ)"),
+            Self::Ultra => tr!("Potente (1440p60)", "High-End (1440p60)"),
+            Self::Custom => tr!("Personalizado", "Custom"),
+        }
+    }
+
+    pub fn hint(self) -> &'static str {
+        match self {
+            Self::Weak => tr!(
+                "Celeron / Pentium / i3 antiguo, iGPU básica, 4–8 GB RAM (540p · 30 fps · 2,200 Kbps · 20s)",
+                "Celeron / Pentium / older i3, entry iGPU, 4-8 GB RAM (540p · 30 fps · 2,200 Kbps · 20s)"
+            ),
+            Self::LowerMid => tr!(
+                "Base Core i5-7200U + Intel HD 620, 8 GB RAM (720p · 45 fps · 4,000 Kbps · 30s)",
+                "Core i5-7200U + Intel HD 620 baseline, 8 GB RAM (720p · 45 fps · 4,000 Kbps · 30s)"
+            ),
+            Self::Balanced => tr!(
+                "i5-10300H / Ryzen 5 + GTX 1650 / RX 570, 16 GB RAM (1080p · 60 fps · 10,000 Kbps · 45s)",
+                "i5-10300H / Ryzen 5 + GTX 1650 / RX 570, 16 GB RAM (1080p · 60 fps · 10,000 Kbps · 45s)"
+            ),
+            Self::High => tr!(
+                "i5-12400F / Ryzen 5 5600 + RTX 3060 / RX 6600 XT, 16-32 GB RAM (1080p · 60 fps · 16,000 Kbps · 60s)",
+                "i5-12400F / Ryzen 5 5600 + RTX 3060 / RX 6600 XT, 16-32 GB RAM (1080p · 60 fps · 16,000 Kbps · 60s)"
+            ),
+            Self::Ultra => tr!(
+                "i7-13700K / Ryzen 7 + RTX 4070+, 32 GB+ RAM (1440p · 60 fps · 24,000 Kbps · 120s)",
+                "i7-13700K / Ryzen 7 + RTX 4070+, 32 GB+ RAM (1440p · 60 fps · 24,000 Kbps · 120s)"
+            ),
+            Self::Custom => tr!(
+                "Ajustes modificados manualmente.",
+                "Settings customized manually."
+            ),
+        }
+    }
+
+    fn spec(self) -> Option<ReplayProfileSpec> {
+        match self {
+            Self::Weak => Some(ReplayProfileSpec {
+                resolution: Resolution::P540,
+                fps: 30,
+                video_bitrate_kbps: 2_200,
+                rate_control: RateControl::Vbr,
+                keyframe_interval_secs: 2,
+                encoder_preset: EncoderPreset::LowLatency,
+                audio_bitrate_kbps: 128,
+                replay_seconds: 20,
+                replay_max_ram_mb: 128,
+                preview_fps: 2,
+                auto_disable_preview_in_tray: true,
+                process_priority: ProcessPriority::Normal,
+            }),
+            Self::LowerMid => Some(ReplayProfileSpec {
+                resolution: Resolution::P720,
+                fps: 45,
+                video_bitrate_kbps: 4_000,
+                rate_control: RateControl::Vbr,
+                keyframe_interval_secs: 2,
+                encoder_preset: EncoderPreset::LowLatency,
+                audio_bitrate_kbps: 160,
+                replay_seconds: 30,
+                replay_max_ram_mb: 192,
+                preview_fps: 5,
+                auto_disable_preview_in_tray: true,
+                process_priority: ProcessPriority::Normal,
+            }),
+            Self::Balanced => Some(ReplayProfileSpec {
+                resolution: Resolution::P1080,
+                fps: 60,
+                video_bitrate_kbps: 10_000,
+                rate_control: RateControl::Vbr,
+                keyframe_interval_secs: 2,
+                encoder_preset: EncoderPreset::LowLatency,
+                audio_bitrate_kbps: 192,
+                replay_seconds: 45,
+                replay_max_ram_mb: 384,
+                preview_fps: 15,
+                auto_disable_preview_in_tray: true,
+                process_priority: ProcessPriority::Normal,
+            }),
+            Self::High => Some(ReplayProfileSpec {
+                resolution: Resolution::P1080,
+                fps: 60,
+                video_bitrate_kbps: 16_000,
+                rate_control: RateControl::Vbr,
+                keyframe_interval_secs: 2,
+                encoder_preset: EncoderPreset::Balanced,
+                audio_bitrate_kbps: 192,
+                replay_seconds: 60,
+                replay_max_ram_mb: 640,
+                preview_fps: 30,
+                auto_disable_preview_in_tray: true,
+                process_priority: ProcessPriority::AboveNormal,
+            }),
+            Self::Ultra => Some(ReplayProfileSpec {
+                resolution: Resolution::P1440,
+                fps: 60,
+                video_bitrate_kbps: 24_000,
+                rate_control: RateControl::Vbr,
+                keyframe_interval_secs: 2,
+                encoder_preset: EncoderPreset::Balanced,
+                audio_bitrate_kbps: 192,
+                replay_seconds: 120,
+                replay_max_ram_mb: 1_024,
+                preview_fps: 30,
+                auto_disable_preview_in_tray: true,
+                process_priority: ProcessPriority::AboveNormal,
+            }),
+            Self::Custom => None,
+        }
+    }
+
+    pub fn apply_to(self, c: &mut Config) {
+        let Some(spec) = self.spec() else { return };
+        c.resolution = spec.resolution;
+        c.fps = spec.fps;
+        c.video_bitrate_kbps = spec.video_bitrate_kbps;
+        c.rate_control = spec.rate_control;
+        c.keyframe_interval_secs = spec.keyframe_interval_secs;
+        c.encoder_preset = spec.encoder_preset;
+        c.audio_bitrate_kbps = spec.audio_bitrate_kbps;
+        c.replay_seconds = spec.replay_seconds;
+        c.replay_max_ram_mb = spec.replay_max_ram_mb;
+        c.preview_fps = spec.preview_fps;
+        c.auto_disable_preview_in_tray = spec.auto_disable_preview_in_tray;
+        c.process_priority = spec.process_priority;
+    }
+
+    pub fn detect(c: &Config) -> Self {
+        Self::PRESETS.into_iter().find(|p| p.spec().is_some_and(|s| s.matches(c))).unwrap_or(Self::Custom)
+    }
+}
+
 pub fn sanitize_replay_prefix(prefix: &str) -> String {
     let cleaned: String = prefix
         .chars()
@@ -587,7 +775,7 @@ impl Default for Config {
             notifications: false,
             preview: true,
             preview_fps: 5,
-            check_updates: true,
+            check_updates: false,
             skipped_version: None,
             output_dir: dirs::video_dir().or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from(".")),
             fps: 60,
@@ -1074,6 +1262,7 @@ mod tests {
     fn resolution_scales_down_only_and_keeps_aspect() {
         assert_eq!(Resolution::P1080.apply((3840, 2160)), (1920, 1080));
         assert_eq!(Resolution::P720.apply((2560, 1440)), (1280, 720));
+        assert_eq!(Resolution::P540.apply((1920, 1080)), (960, 540));
         assert_eq!(Resolution::P1080.apply((1280, 720)), (1280, 720));
         assert_eq!(Resolution::P720.apply((3440, 1440)), (1720, 720));
         assert_eq!(Resolution::Native.apply((1001, 777)), (1000, 776));
@@ -1473,5 +1662,28 @@ mod tests {
             assert_eq!((c.hotkeys.record.as_deref(), c.hotkeys.push_to_talk.as_deref()), (Some("F9"), Some("F10")), "{second}");
             assert_eq!(c.hotkeys.second, SecondHotkeys::default());
         }
+    }
+
+    #[test]
+    fn replay_profiles_apply_detect_and_stay_within_ram_cap() {
+        for profile in ReplayProfile::PRESETS {
+            let mut c = Config::default();
+            c.replay_prefix = "MyGame_".into();
+            profile.apply_to(&mut c);
+            assert_eq!(ReplayProfile::detect(&c), profile, "round-trip {profile:?}");
+            assert_eq!(c.replay_prefix, "MyGame_", "personal prefix preserved");
+            let (ew, eh) = c.resolution.apply((1920, 1080));
+            let est_mb = estimate_replay_ram_mb(c.video_bitrate_kbps * 1000, c.audio_bitrate_kbps * 1000, c.replay_seconds);
+            assert!(
+                est_mb < f64::from(c.replay_max_ram_mb) * 0.5,
+                "{profile:?} ({ew}x{eh}@{}): {est_mb:.1} MB too close to {} MB cap",
+                c.fps,
+                c.replay_max_ram_mb
+            );
+            c.video_bitrate_kbps += 500;
+            assert_eq!(ReplayProfile::detect(&c), ReplayProfile::Custom);
+        }
+        let c = Config::default();
+        assert_eq!(ReplayProfile::detect(&c), ReplayProfile::Custom);
     }
 }

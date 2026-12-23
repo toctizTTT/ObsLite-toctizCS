@@ -8,11 +8,14 @@ use std::path::Path;
 #[cfg(windows)]
 use std::path::PathBuf;
 
+#[allow(dead_code)]
 const LATEST: &str = "https://api.github.com/repos/25Dark25/ObsLite/releases/latest";
 /// Where every release file is downloaded from: an installer link is taken only if it is one.
+#[allow(dead_code)]
 const DOWNLOADS: &str = "https://github.com/25Dark25/ObsLite/releases/download/";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub struct Release {
     pub version: String,
     /// The release's installer, if it has one with a SHA-256.
@@ -22,6 +25,7 @@ pub struct Release {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(not(windows), allow(dead_code))] // the Flatpak has no network access
+#[allow(dead_code)]
 pub struct Installer {
     pub url: String,
     /// Lowercase hexadecimal.
@@ -30,6 +34,7 @@ pub struct Installer {
 
 /// The latest release, if it is newer than this build. Errors (no network, rate limit…) are
 /// returned so automatic checks can stay quiet and requested checks can report them.
+#[allow(dead_code)]
 pub fn newer_release() -> Result<Option<Release>, String> {
     let json = crate::platform::sys::http_get(LATEST)?;
     let release = parse(&json).ok_or(crate::i18n::tr!("respuesta inesperada", "unexpected response"))?;
@@ -38,6 +43,7 @@ pub fn newer_release() -> Result<Option<Release>, String> {
 
 /// The website's download section, offering the file this copy came from: the installer, or the
 /// portable zip. The website always offers the latest release.
+#[allow(dead_code)]
 pub fn download_page() -> &'static str {
     if installed() {
         "https://25dark25.github.io/ObsLite/?file=msi#download"
@@ -68,6 +74,7 @@ pub fn installer_path() -> PathBuf {
 
 /// Downloads `installer` to [`installer_path`] and checks it against its SHA-256.
 #[cfg(windows)]
+#[allow(dead_code)]
 pub fn download(installer: &Installer) -> Result<PathBuf, String> {
     use crate::platform::sys;
     let bytes = sys::http_get_bytes(&installer.url)?;
@@ -84,6 +91,7 @@ pub fn download(installer: &Installer) -> Result<PathBuf, String> {
 static PENDING: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
 
 #[cfg(windows)]
+#[allow(dead_code)]
 pub fn install_on_exit(msi: PathBuf) {
     *PENDING.lock().unwrap() = Some(msi);
 }
@@ -105,6 +113,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// Release tag and installer from the GitHub API response.
+#[allow(dead_code)]
 fn parse(json: &str) -> Option<Release> {
     let value: serde_json::Value = serde_json::from_str(json).ok()?;
     let version = value.get("tag_name")?.as_str()?.trim_start_matches('v').to_owned();
@@ -120,6 +129,7 @@ fn parse(json: &str) -> Option<Release> {
 }
 
 /// Whether `candidate` ("0.3.0") is a later version than `current`.
+#[allow(dead_code)]
 fn is_newer(candidate: &str, current: &str) -> bool {
     let parts = |v: &str| -> Option<Vec<u64>> { v.split('.').map(|p| p.parse().ok()).collect() };
     match (parts(candidate), parts(current)) {
