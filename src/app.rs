@@ -8172,11 +8172,12 @@ mod tests {
     fn narrow_meter_and_popup_subtabs_never_panic_or_elide() {
         let _language = LANGUAGE.lock().unwrap_or_else(|e| e.into_inner());
         let ctx = egui::Context::default();
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             ui.allocate_ui(vec2(1.0, 24.0), |ui| {
                 meter(ui, [-12.0, -12.0], [-6.0, -6.0], false);
             });
         });
+        out.textures_delta.clear();
         let subtabs = [
             PopupSubTab::Layout,
             PopupSubTab::Backdrop,

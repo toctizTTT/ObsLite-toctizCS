@@ -326,7 +326,7 @@ mod tests {
     #[test]
     fn paint_glass_panel_narrow_width_never_panics() {
         let ctx = egui::Context::default();
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             paint_glass_panel(
                 ui.painter(),
                 egui::Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(10.0, 20.0)),
@@ -346,5 +346,6 @@ mod tests {
                 true,
             );
         });
+        output.textures_delta.clear();
     }
 }
