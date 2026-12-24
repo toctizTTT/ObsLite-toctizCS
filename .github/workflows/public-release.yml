@@ -82,9 +82,10 @@ jobs:
           $notes = @(
             "## Obs Lite $tag (Windows x64)"
             ""
-            "- **Custom Win32 Pop-up Studio (Settings -> Pop-up)**: 5 presets (Spatial Glass, Steam Pill, Minimal Bar, Image Card, Cyber Dark), 6 screen positions, custom background image & blur, Logo/Monogram shapes, custom TTF/OTF fonts, 60 FPS animations, countdown progress bar, and built-in WAV synth + custom audio playback"
-            "- **Multi-event Pop-ups**: live triggers for Replay Saved, Screenshot, Recording Start/Finish, and Errors with dynamic variables (`{file}`, `{duration}`, `{size}`, `{clock}`, `{folder}`) and JSON preset import/export"
-            "- **12 Audit & Stability Fixes**: safer atomic lossless MP4 trim rename on Windows, narrow-rect DPI/meter/panel clamp guards, proper Exit quitting from Controls dock, Media Foundation reader drop order & camera shutdown guards, and live Theme preview in Settings"
+            "- **Capture & Encoder Smoothness (HiResTimer & Fence Fix)**: Sub-millisecond waitable timer for frame production and DXGI duplication pacing, plus D3D11 fence reset/completion guard to eliminate stale or dropped frames"
+            "- **Clips Gallery & MP4 Stability**: Cached filtered/sorted gallery indices, disk JPEG thumbnail cache for instant revisit, Media Foundation hardware transforms + scratch buffer reuse, error-checked deletion, contiguous MP4 trim I/O coalescing, and stsc bounds check"
+            "- **Custom Win32 Pop-up Studio (Settings -> Pop-up)**: 5 presets, 6 screen positions, custom background image & blur, Logo/Monogram shapes, custom TTF/OTF fonts, 60 FPS animations, countdown bar, WAV synth + custom audio, and off-UI metadata probing"
+            "- **Safe Filenames & Locks**: Sanitized Windows reserved device names (CON, NUL, etc.) / trailing dots in replay prefix, and leak-free favorite read-only lock handling"
             "- Single self-contained executable (obs-lite-windows-x64.exe), zero external runtime dependencies (check-runtime.ps1 verified)"
           ) -join "`n"
           $exists = $false
