@@ -46,7 +46,7 @@ socket2 = "0.6.5"
 tray-icon = { version = "0.28.0", default-features = false, features = ["ksni"] }
 # Already used by the window (winit): lists an X11 desktop's monitors (RandR) and copies them
 # through shared memory (MIT-SHM), with the pointer (XFixes).
-x11rb = { version = "0.13.2", default-features = false, features = ["randr", "shm", "xfixes"] }
+x11rb = { version = "0.14.0", default-features = false, features = ["randr", "shm", "xfixes"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6.2"
