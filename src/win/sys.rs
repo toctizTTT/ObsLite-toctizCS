@@ -311,9 +311,11 @@ pub fn sync_favorite_locks(favorites: &[PathBuf]) {
     }
     for path in wanted {
         if !map.contains_key(&path) && path.is_file() {
-            set_readonly_flag(&path, true);
             if let Ok(file) = std::fs::OpenOptions::new().read(true).share_mode(1 | 2).open(&path) {
+                set_readonly_flag(&path, true);
                 map.insert(path, file);
+            } else {
+                set_readonly_flag(&path, false);
             }
         }
     }

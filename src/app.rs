@@ -1868,8 +1868,12 @@ impl App {
                 Ok(path) => {
                     self.config.recording_finished(&path);
                     if self.config.toast.enabled && self.config.toast.on_recording {
-                        let short = path.file_name().and_then(|n| n.to_str()).unwrap_or("recording.mp4");
-                        dispatch_toast(&self.config.toast, self.config.theme, tr!("Grabación guardada", "Recording saved"), short, false, Some(&path), false);
+                        let (toast_cfg, theme_preset, toast_path) = (self.config.toast.clone(), self.config.theme, path.clone());
+                        let title = tr!("Grabación guardada", "Recording saved");
+                        std::thread::spawn(move || {
+                            let short = toast_path.file_name().and_then(|n| n.to_str()).unwrap_or("recording.mp4");
+                            dispatch_toast(&toast_cfg, theme_preset, title, short, false, Some(&toast_path), false);
+                        });
                     }
                     let shown = crate::platform::sys::display_path(&path);
                     let msg = match stopped {
@@ -4172,7 +4176,11 @@ impl eframe::App for App {
                     let short = path.file_name().and_then(|n| n.to_str()).unwrap_or("clip.mp4");
                     let title = if replaced { tr!("Clip recortado", "Clip trimmed") } else { tr!("Copia guardada", "Trimmed copy saved") };
                     if toast_cfg.enabled && toast_cfg.on_replay {
-                        dispatch_toast(&toast_cfg, theme_preset, title, short, false, Some(&path), false);
+                        let toast_path = path.clone();
+                        std::thread::spawn(move || {
+                            let short_bg = toast_path.file_name().and_then(|n| n.to_str()).unwrap_or("clip.mp4");
+                            dispatch_toast(&toast_cfg, theme_preset, title, short_bg, false, Some(&toast_path), false);
+                        });
                     }
                     self.set_status(format!("{title}: {short}"), Some(path), false);
                 }

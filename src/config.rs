@@ -1400,10 +1400,43 @@ impl ReplayProfile {
 pub fn sanitize_replay_prefix(prefix: &str) -> String {
     let cleaned: String = prefix
         .chars()
-        .filter(|c| !matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+        .filter(|c| !c.is_control() && !matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
         .collect();
-    let trimmed = cleaned.trim();
-    if trimmed.is_empty() { "Replay_".to_owned() } else { trimmed.to_owned() }
+    let trimmed = cleaned.trim().trim_end_matches(['.', ' ']);
+    if trimmed.is_empty() {
+        return "Replay_".to_owned();
+    }
+    let stem = trimmed.split('.').next().unwrap_or(trimmed);
+    let upper = stem.to_ascii_uppercase();
+    if matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    ) {
+        format!("{trimmed}_")
+    } else {
+        trimmed.to_owned()
+    }
 }
 
 pub fn estimate_replay_ram_mb(video_bps: u32, audio_bps: u32, seconds: u32) -> f64 {
@@ -2498,6 +2531,15 @@ mod tests {
         assert_eq!(legacy.replay_seconds, 30);
         assert_eq!(legacy.theme, ThemePreset::ObsidianFrost);
         assert!(legacy.glass_blur);
+    }
+
+    #[test]
+    fn sanitize_replay_prefix_blocks_control_chars_dots_and_reserved_names() {
+        assert_eq!(sanitize_replay_prefix("CON"), "CON_");
+        assert_eq!(sanitize_replay_prefix("nul.txt"), "nul.txt_");
+        assert_eq!(sanitize_replay_prefix("clip..\x07 "), "clip");
+        assert_eq!(sanitize_replay_prefix("...\x00"), "Replay_");
+        assert_eq!(sanitize_replay_prefix("MyGame_"), "MyGame_");
 
         // Invalid `theme` string in hand-edited JSON only resets `theme`, keeping valid siblings.
         let partial = Config::parse(r#"{"theme": "UnknownTheme", "glass_blur": false, "fps": 60}"#).unwrap().within_range();

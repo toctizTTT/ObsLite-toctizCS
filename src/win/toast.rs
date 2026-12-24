@@ -408,7 +408,7 @@ fn decode_audio_file_wav(path: &Path, volume: f32) -> Option<Vec<u8>> {
 
 struct CachedBg {
     key: (PathBuf, BackgroundMode, u16, u16, i32, i32),
-    pixels: Vec<[u8; 4]>,
+    pixels: Arc<[[u8; 4]]>,
 }
 
 struct CachedLogo {
@@ -707,7 +707,7 @@ fn rounded_rect_sdf(px: f32, py: f32, w: f32, h: f32, radius: f32) -> f32 {
     out + ins - r
 }
 
-fn load_cached_bg(state: &mut ToastWindow, cfg: &ToastConfig, width: i32, height: i32) -> Option<Vec<[u8; 4]>> {
+fn load_cached_bg(state: &mut ToastWindow, cfg: &ToastConfig, width: i32, height: i32) -> Option<Arc<[[u8; 4]]>> {
     if cfg.bg_kind != ToastBgKind::CustomImage {
         return None;
     }
@@ -718,7 +718,7 @@ fn load_cached_bg(state: &mut ToastWindow, cfg: &ToastConfig, width: i32, height
     if let Some(c) = &state.bg_cache
         && c.key == key
     {
-        return Some(c.pixels.clone());
+        return Some(Arc::clone(&c.pixels));
     }
     let img = image::open(path).ok()?;
     let w = width.max(1) as u32;
@@ -740,7 +740,7 @@ fn load_cached_bg(state: &mut ToastWindow, cfg: &ToastConfig, width: i32, height
     }
     let rgba = fitted.to_rgba8();
     let dim = 1.0 - cfg.bg_image_dim.clamp(0.0, 0.95);
-    let pixels: Vec<[u8; 4]> = rgba
+    let pixels: Arc<[[u8; 4]]> = rgba
         .pixels()
         .map(|p| {
             [
@@ -750,8 +750,9 @@ fn load_cached_bg(state: &mut ToastWindow, cfg: &ToastConfig, width: i32, height
                 p[3],
             ]
         })
-        .collect();
-    state.bg_cache = Some(CachedBg { key, pixels: pixels.clone() });
+        .collect::<Vec<_>>()
+        .into();
+    state.bg_cache = Some(CachedBg { key, pixels: Arc::clone(&pixels) });
     Some(pixels)
 }
 
@@ -1245,6 +1246,7 @@ fn render_active_frame(state: &mut ToastWindow, first_show: bool) {
             if p >= 1.0 {
                 card.phase = Phase::Visible;
                 card.phase_start = now;
+                card.work_pixels.clear();
                 let timer_ms = if card.show_progress_bar { PROGRESS_MS } else { card.duration_ms };
                 unsafe {
                     let _ = SetTimer(Some(state.hwnd), TOAST_TIMER_ID, timer_ms, None);
@@ -1254,10 +1256,14 @@ fn render_active_frame(state: &mut ToastWindow, first_show: bool) {
         Phase::Visible => {
             let frac = (1.0 - elapsed_ms as f32 / card.duration_ms.max(1) as f32).clamp(0.0, 1.0);
             if card.show_progress_bar && card.height > 4 {
-                card.work_pixels.resize(card.base_pixels.len(), 0);
-                card.work_pixels.copy_from_slice(&card.base_pixels);
-                let fill_w = (card.width as f32 * frac).round() as i32;
                 let bar_y0 = (card.height - 3).max(0);
+                let start = (bar_y0 * card.width) as usize;
+                if card.work_pixels.len() != card.base_pixels.len() {
+                    card.work_pixels = card.base_pixels.clone();
+                } else {
+                    card.work_pixels[start..].copy_from_slice(&card.base_pixels[start..]);
+                }
+                let fill_w = (card.width as f32 * frac).round() as i32;
                 let col = card.progress_color;
                 for y in bar_y0..card.height {
                     for x in 0..fill_w {

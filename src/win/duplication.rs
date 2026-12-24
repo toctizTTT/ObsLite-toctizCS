@@ -269,6 +269,7 @@ fn run(
     // A new duplication's first picture can come before the desktop is in it (black).
     let mut have_image = false;
     let mut picture: Option<Com<ID3D11Texture2D>> = None;
+    let timer = super::encoder::HiResTimer::new();
     let mut converter = None;
     let mut pointer = Pointer::default();
     let mut next = Instant::now();
@@ -278,7 +279,7 @@ fn run(
         let now = Instant::now();
         if next > now {
             // At most 100 ms at a time: a stop is seen soon even at a few frames a second.
-            thread::sleep((next - now).min(Duration::from_millis(100)));
+            timer.sleep((next - now).min(Duration::from_millis(100)));
             continue;
         }
         // Lost when the screen changes mode (a game going full screen), or the secure desktop

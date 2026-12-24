@@ -22,7 +22,10 @@ use windows::Win32::Graphics::Direct3D11::{
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
-use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+use windows::Win32::System::Threading::{
+    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateEventW, CreateWaitableTimerExW, ResetEvent, SetWaitableTimer,
+    TIMER_ALL_ACCESS, WaitForSingleObject,
+};
 use windows::core::{BOOL, Interface, PCWSTR};
 
 use crate::camera::{self, PixelRect, Place};
@@ -219,9 +222,10 @@ impl Canvas {
                 match &self.converted {
                     GpuSync::Fence { fence, context, event, seq } => {
                         let next = seq.fetch_add(1, Ordering::Relaxed) + 1;
+                        let _ = ResetEvent(*event);
                         context.0.Signal(&fence.0, next)?;
                         fence.0.SetEventOnCompletion(next, *event)?;
-                        fence_target = Some(*event);
+                        fence_target = Some((fence, *event, next));
                     }
                     GpuSync::Query(query) => {
                         ctx.End(&query.0);
@@ -229,10 +233,11 @@ impl Canvas {
                 }
                 ctx.Flush();
             }
-            if let Some(event) = fence_target {
+            if let Some((fence, event, next)) = fence_target {
                 let deadline = Instant::now() + CONVERT_WAIT;
                 loop {
-                    if WaitForSingleObject(event, 50) == WAIT_OBJECT_0 {
+                    let _ = WaitForSingleObject(event, 50);
+                    if fence.0.GetCompletedValue() >= next {
                         return Ok((!stop.load(Ordering::Acquire)).then_some(drawn));
                     }
                     if stop.load(Ordering::Acquire) || Instant::now() >= deadline {
@@ -667,14 +672,52 @@ fn canvas_texture(
 /// The video thread: every 1/fps of recording time, converts the canvas into the queue. A
 /// canvas nothing was drawn on since the last conversion (a still screen sends no frames) is
 /// queued again from that conversion's slot: the same picture, without converting it again.
+/// Sub-millisecond waitable timer (Windows 10 1803+) to avoid ~15.6 ms `thread::sleep` jitter.
+pub(crate) struct HiResTimer(Option<HANDLE>);
+
+impl HiResTimer {
+    pub(crate) fn new() -> Self {
+        let h = unsafe {
+            CreateWaitableTimerExW(None, PCWSTR::null(), CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS.0)
+        }
+        .ok();
+        Self(h)
+    }
+
+    pub(crate) fn sleep(&self, dur: Duration) {
+        if dur.is_zero() {
+            return;
+        }
+        if let Some(h) = self.0 {
+            let ticks = -(i64::try_from(dur.as_nanos() / 100).unwrap_or(i64::MAX).max(1));
+            if unsafe { SetWaitableTimer(h, &ticks, 0, None, None, false) }.is_ok() {
+                unsafe { WaitForSingleObject(h, u32::try_from(dur.as_millis()).unwrap_or(u32::MAX).saturating_add(50)) };
+                return;
+            }
+        }
+        thread::sleep(dur);
+    }
+}
+
+impl Drop for HiResTimer {
+    fn drop(&mut self) {
+        if let Some(h) = self.0 {
+            unsafe {
+                let _ = CloseHandle(h);
+            }
+        }
+    }
+}
+
 fn produce_frames(inner: &Inner) {
     let fps = inner.fps;
+    let timer = HiResTimer::new();
     let mut n = 0u64;
     // `drawn` at the last conversion, and its slot.
     let mut last: Option<(u64, usize)> = None;
     while !inner.stop.load(Ordering::Acquire) {
         if !inner.started.load(Ordering::Acquire) || !inner.canvas.ready.load(Ordering::Acquire) {
-            thread::sleep(Duration::from_millis(1));
+            timer.sleep(Duration::from_millis(2));
             continue;
         }
         // Read once started: the clock is restarted then.
@@ -682,7 +725,7 @@ fn produce_frames(inner: &Inner) {
         let due = Duration::from_nanos(n * 1_000_000_000 / fps);
         if now < due {
             // Straight to the frame due, but at most 100 ms at a time, so a stop is seen soon.
-            thread::sleep((due - now).min(Duration::from_millis(100)));
+            timer.sleep((due - now).min(Duration::from_millis(100)));
             continue;
         }
         // Descheduled for more than a frame: skip ahead rather than drift from real time.

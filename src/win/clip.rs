@@ -6,10 +6,10 @@ use std::path::Path;
 use windows::Win32::Media::MediaFoundation::{
     IMF2DBuffer2, IMFMediaType, IMFSample, IMFSourceReader, MF2DBuffer_LockFlags_Read,
     MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE,
-    MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, MF_SOURCE_READER_FIRST_VIDEO_STREAM,
-    MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED, MF_SOURCE_READERF_ENDOFSTREAM,
-    MFCreateAttributes, MFCreateMediaType, MFCreateSourceReaderFromURL, MFMediaType_Video,
-    MFVideoFormat_RGB32,
+    MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING,
+    MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED,
+    MF_SOURCE_READERF_ENDOFSTREAM, MFCreateAttributes, MFCreateMediaType, MFCreateSourceReaderFromURL,
+    MFMediaType_Video, MFVideoFormat_RGB32,
 };
 use windows::Win32::System::Com::StructuredStorage::{
     PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0,
@@ -63,12 +63,14 @@ fn downscale_bgra_to_rgba(
     stride: isize,
     top_ptr_is_bottom: bool,
     max_width: u32,
+    sx_scratch: &mut Vec<usize>,
 ) -> (u32, u32, Vec<u8>) {
     let target_w = src_w.min(max_width.max(32)).max(1);
     let target_h = ((u64::from(src_h) * u64::from(target_w)) / u64::from(src_w.max(1))).max(1) as u32;
-    let sx_bytes: Vec<usize> = (0..target_w)
-        .map(|tx| (((u64::from(tx) * u64::from(src_w)) / u64::from(target_w)) as usize) * 4)
-        .collect();
+    sx_scratch.clear();
+    sx_scratch.extend(
+        (0..target_w).map(|tx| (((u64::from(tx) * u64::from(src_w)) / u64::from(target_w)) as usize) * 4),
+    );
     let row_bytes = target_w as usize * 4;
     let mut out = vec![0u8; row_bytes * target_h as usize];
     for (ty, dst_row) in out.chunks_exact_mut(row_bytes).enumerate() {
@@ -79,7 +81,7 @@ fn downscale_bgra_to_rgba(
             continue;
         }
         let src_row = &src[row_off..];
-        for (dst_px, &sx) in dst_row.as_chunks_mut::<4>().0.iter_mut().zip(&sx_bytes) {
+        for (dst_px, &sx) in dst_row.as_chunks_mut::<4>().0.iter_mut().zip(sx_scratch.iter()) {
             if sx + 3 < src_row.len() {
                 dst_px[0] = src_row[sx + 2];
                 dst_px[1] = src_row[sx + 1];
@@ -97,6 +99,7 @@ unsafe fn extract_sample_rgba(
     height: u32,
     stride: i32,
     max_width: u32,
+    sx_scratch: &mut Vec<usize>,
 ) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
     if width == 0 || height == 0 {
         return Ok(None);
@@ -111,12 +114,12 @@ unsafe fn extract_sample_rgba(
             let slice = std::slice::from_raw_parts(start, length as usize);
             let top_off = scan0.offset_from(start);
             let res = if pitch >= 0 && top_off >= 0 && top_off as usize + (pitch as usize) * height as usize <= slice.len() {
-                Some(downscale_bgra_to_rgba(&slice[top_off as usize..], width, height, pitch as isize, false, max_width))
+                Some(downscale_bgra_to_rgba(&slice[top_off as usize..], width, height, pitch as isize, false, max_width, sx_scratch))
             } else if pitch < 0 {
                 let abs_pitch = pitch.unsigned_abs() as isize;
                 let bottom_off = top_off - abs_pitch * (height as isize - 1);
                 if bottom_off >= 0 && (top_off as usize) + width as usize * 4 <= slice.len() {
-                    Some(downscale_bgra_to_rgba(&slice[bottom_off as usize..], width, height, abs_pitch, true, max_width))
+                    Some(downscale_bgra_to_rgba(&slice[bottom_off as usize..], width, height, abs_pitch, true, max_width, sx_scratch))
                 } else {
                     None
                 }
@@ -132,7 +135,7 @@ unsafe fn extract_sample_rgba(
             let needed = abs_stride * height as usize;
             let frame = if (length as usize) >= needed {
                 let slice = std::slice::from_raw_parts(data, length as usize);
-                Some(downscale_bgra_to_rgba(slice, width, height, abs_stride as isize, stride < 0, max_width))
+                Some(downscale_bgra_to_rgba(slice, width, height, abs_stride as isize, stride < 0, max_width, sx_scratch))
             } else {
                 None
             };
@@ -145,11 +148,12 @@ unsafe fn extract_sample_rgba(
 unsafe fn open_source_reader(path: &Path) -> Result<(IMFSourceReader, u32, u32, i32), String> {
     unsafe {
         let mut attrs = None;
-        MFCreateAttributes(&mut attrs, 1).map_err(|e| format!("MFCreateAttributes: {e}"))?;
+        MFCreateAttributes(&mut attrs, 2).map_err(|e| format!("MFCreateAttributes: {e}"))?;
         let attrs = attrs.ok_or_else(|| "MFCreateAttributes returned null".to_owned())?;
         attrs
             .SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1)
             .map_err(|e| format!("enable video processing: {e}"))?;
+        let _ = attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1);
 
         let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), &attrs)
             .map_err(|e| format!("open clip with Media Foundation: {e}"))?;
@@ -181,6 +185,7 @@ pub struct PersistentClipReader {
     stride: i32,
     max_width: u32,
     last_emitted_ms: Option<u64>,
+    sx_scratch: Vec<usize>,
     // Dropped last so `IMFSourceReader` always releases before `MFShutdown()`.
     _mf: MfSession,
 }
@@ -196,6 +201,7 @@ impl PersistentClipReader {
             stride,
             max_width,
             last_emitted_ms: None,
+            sx_scratch: Vec::new(),
             _mf: mf,
         })
     }
@@ -205,6 +211,7 @@ impl PersistentClipReader {
     pub fn next_frame_paced(&mut self) -> Result<Option<TimedFrame>, String> {
         let stream = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
         unsafe {
+            let mut last_skipped: Option<(u64, IMFSample)> = None;
             for _ in 0..96 {
                 let (mut flags, mut ts_hns, mut sample) = (0u32, 0i64, None);
                 self.reader
@@ -219,9 +226,17 @@ impl PersistentClipReader {
                 if let Some(sample) = sample {
                     let ts_ms = (ts_hns.max(0) / 10_000) as u64;
                     if !eos && self.last_emitted_ms.is_some_and(|prev| ts_ms < prev.saturating_add(28)) {
+                        last_skipped = Some((ts_ms, sample));
                         continue;
                     }
-                    if let Some((w, h, rgba)) = extract_sample_rgba(&sample, self.width, self.height, self.stride, self.max_width)? {
+                    if let Some((w, h, rgba)) = extract_sample_rgba(
+                        &sample,
+                        self.width,
+                        self.height,
+                        self.stride,
+                        self.max_width,
+                        &mut self.sx_scratch,
+                    )? {
                         self.last_emitted_ms = Some(ts_ms);
                         return Ok(Some((w, h, ts_ms, rgba)));
                     }
@@ -229,6 +244,19 @@ impl PersistentClipReader {
                 if eos {
                     return Ok(None);
                 }
+            }
+            if let Some((ts_ms, sample)) = last_skipped
+                && let Some((w, h, rgba)) = extract_sample_rgba(
+                    &sample,
+                    self.width,
+                    self.height,
+                    self.stride,
+                    self.max_width,
+                    &mut self.sx_scratch,
+                )?
+            {
+                self.last_emitted_ms = Some(ts_ms);
+                return Ok(Some((w, h, ts_ms, rgba)));
             }
         }
         Ok(None)
@@ -267,7 +295,14 @@ impl PersistentClipReader {
                 }
             }
             if let Some((ts_ms, sample)) = best
-                && let Some((w, h, rgba)) = extract_sample_rgba(&sample, self.width, self.height, self.stride, self.max_width)?
+                && let Some((w, h, rgba)) = extract_sample_rgba(
+                    &sample,
+                    self.width,
+                    self.height,
+                    self.stride,
+                    self.max_width,
+                    &mut self.sx_scratch,
+                )?
             {
                 self.last_emitted_ms = Some(ts_ms);
                 return Ok((w, h, ts_ms, rgba));
@@ -286,6 +321,7 @@ pub fn decode_frame_rgba_with_session(_session: &MfSession, path: &Path, at_ms: 
             let pos = prop_i64(i64::try_from(at_ms).unwrap_or(i64::MAX).saturating_mul(10_000));
             let _ = reader.SetCurrentPosition(&GUID::zeroed(), &pos);
         }
+        let mut sx_scratch = Vec::new();
         for _ in 0..48 {
             let (mut flags, mut sample) = (0u32, None);
             reader
@@ -297,7 +333,7 @@ pub fn decode_frame_rgba_with_session(_session: &MfSession, path: &Path, at_ms: 
                 (width, height, stride) = layout;
             }
             if let Some(sample) = sample
-                && let Some(frame) = extract_sample_rgba(&sample, width, height, stride, max_width)?
+                && let Some(frame) = extract_sample_rgba(&sample, width, height, stride, max_width, &mut sx_scratch)?
             {
                 return Ok(frame);
             }

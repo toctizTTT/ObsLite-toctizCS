@@ -1,8 +1,9 @@
 //! Discord-inspired Clips gallery and lossless MP4 trimmer for Replay Buffer & saved clips.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque, hash_map::DefaultHasher};
 use std::f32::consts::TAU;
 use std::fs;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
@@ -128,7 +129,7 @@ enum ThumbSlot {
 
 enum WorkerReq {
     Scan { folder: PathBuf, session_saved: HashSet<PathBuf> },
-    Thumbnail { path: PathBuf, modified_secs: u64 },
+    Thumbnail { path: PathBuf, modified_secs: u64, size_bytes: u64 },
     Trim { src: PathBuf, dst: PathBuf, start_ms: u64, end_ms: u64, replace: bool },
 }
 
@@ -426,12 +427,28 @@ pub enum ClipsAction {
     ClipFailed { error: String },
 }
 
+#[derive(PartialEq, Eq)]
+struct ClipViewKey {
+    entries_rev: u64,
+    sidebar: SidebarFilter,
+    date_filter: DateFilter,
+    sort: SortOrder,
+    query: String,
+    cols: usize,
+    today_start: u64,
+    minute_bucket: u64,
+    favorites: Vec<PathBuf>,
+}
+
 pub struct ClipsState {
     folder: Option<PathBuf>,
     dirty: bool,
     scan_in_flight: bool,
     last_scan: Option<Instant>,
     entries: Vec<ClipEntry>,
+    entries_rev: u64,
+    view_key: Option<ClipViewKey>,
+    view_rows: Vec<(Option<&'static str>, Vec<usize>)>,
     sidebar: SidebarFilter,
     date_filter: DateFilter,
     sort: SortOrder,
@@ -453,6 +470,9 @@ impl Default for ClipsState {
             scan_in_flight: false,
             last_scan: None,
             entries: Vec::new(),
+            entries_rev: 0,
+            view_key: None,
+            view_rows: Vec::new(),
             sidebar: SidebarFilter::All,
             date_filter: DateFilter::All,
             sort: SortOrder::Newest,
@@ -568,6 +588,7 @@ impl ClipsState {
             let _ = tx.send(WorkerReq::Thumbnail {
                 path: entry.path.clone(),
                 modified_secs: entry.modified_secs,
+                size_bytes: entry.size_bytes,
             });
         }
     }
@@ -584,6 +605,8 @@ impl ClipsState {
                             entry.info = self.meta_cache.get(&(entry.path.clone(), entry.modified_secs)).copied();
                         }
                         self.entries = entries;
+                        self.entries_rev = self.entries_rev.wrapping_add(1);
+                        self.view_key = None;
                     }
                 }
                 WorkerRes::Thumbnail { path, modified_secs, info, frame } => {
@@ -936,36 +959,73 @@ impl ClipsState {
         });
         ui.add_space(12.0);
 
-        let query = self.search.trim().to_ascii_lowercase();
-        let week_start = now_secs.saturating_sub(7 * 86_400);
-        let mut filtered: Vec<ClipEntry> = self
-            .entries
-            .iter()
-            .filter(|e| {
-                if !query.is_empty() && !e.stem.to_ascii_lowercase().contains(&query) {
-                    return false;
-                }
-                match self.sidebar {
-                    SidebarFilter::Today if e.modified_secs < today_start => return false,
-                    SidebarFilter::Favorites if !favorites.contains(&e.path) => return false,
-                    _ => {}
-                }
-                match self.date_filter {
-                    DateFilter::All => true,
-                    DateFilter::Today => e.modified_secs >= today_start,
-                    DateFilter::Last7Days => e.modified_secs >= week_start,
-                }
-            })
-            .cloned()
-            .collect();
+        let spacing = 12.0;
+        let avail_w = (ui.available_width() - 6.0).max(240.0);
+        let cols = ((avail_w + spacing) / 270.0).floor().clamp(1.0, 4.0) as usize;
+        let card_w = ((avail_w - spacing * (cols.saturating_sub(1) as f32)) / cols as f32).floor();
+        let thumb_h = ((card_w - 2.0) * 9.0 / 16.0).round();
+        let row_h = thumb_h + 94.0 + spacing;
 
-        match self.sort {
-            SortOrder::Newest => filtered.sort_by_key(|a| std::cmp::Reverse(a.modified_secs)),
-            SortOrder::Oldest => filtered.sort_by_key(|a| a.modified_secs),
-            SortOrder::Largest => filtered.sort_by_key(|a| std::cmp::Reverse(a.size_bytes)),
+        let fav_key = if self.sidebar == SidebarFilter::Favorites { favorites.to_vec() } else { Vec::new() };
+        let wanted_key = ClipViewKey {
+            entries_rev: self.entries_rev,
+            sidebar: self.sidebar,
+            date_filter: self.date_filter,
+            sort: self.sort,
+            query: self.search.trim().to_ascii_lowercase(),
+            cols,
+            today_start,
+            minute_bucket: now_secs / 60,
+            favorites: fav_key,
+        };
+        if self.view_key.as_ref() != Some(&wanted_key) {
+            let query = &wanted_key.query;
+            let week_start = now_secs.saturating_sub(7 * 86_400);
+            let mut filtered: Vec<usize> = self
+                .entries
+                .iter()
+                .enumerate()
+                .filter_map(|(i, e)| {
+                    if !query.is_empty() && !e.stem.to_ascii_lowercase().contains(query) {
+                        return None;
+                    }
+                    match self.sidebar {
+                        SidebarFilter::Today if e.modified_secs < today_start => return None,
+                        SidebarFilter::Favorites if !favorites.contains(&e.path) => return None,
+                        _ => {}
+                    }
+                    let ok = match self.date_filter {
+                        DateFilter::All => true,
+                        DateFilter::Today => e.modified_secs >= today_start,
+                        DateFilter::Last7Days => e.modified_secs >= week_start,
+                    };
+                    ok.then_some(i)
+                })
+                .collect();
+
+            match self.sort {
+                SortOrder::Newest => filtered.sort_by_key(|&i| std::cmp::Reverse(self.entries[i].modified_secs)),
+                SortOrder::Oldest => filtered.sort_by_key(|&i| self.entries[i].modified_secs),
+                SortOrder::Largest => filtered.sort_by_key(|&i| std::cmp::Reverse(self.entries[i].size_bytes)),
+            }
+
+            let today_group: Vec<usize> =
+                filtered.iter().copied().filter(|&i| self.entries[i].modified_secs >= today_start).collect();
+            let earlier_group: Vec<usize> =
+                filtered.iter().copied().filter(|&i| self.entries[i].modified_secs < today_start).collect();
+
+            let mut rows: Vec<(Option<&'static str>, Vec<usize>)> = Vec::new();
+            for (idx, chunk) in today_group.chunks(cols).enumerate() {
+                rows.push(((idx == 0).then(|| tr!("Hoy", "Today")), chunk.to_vec()));
+            }
+            for (idx, chunk) in earlier_group.chunks(cols).enumerate() {
+                rows.push(((idx == 0).then(|| tr!("Anteriores", "Earlier")), chunk.to_vec()));
+            }
+            self.view_rows = rows;
+            self.view_key = Some(wanted_key);
         }
 
-        if filtered.is_empty() {
+        if self.view_rows.is_empty() {
             ui.add_space(48.0);
             ui.vertical_centered(|ui| {
                 ui.label(RichText::new(tr!("No hay clips todavía", "No clips found yet")).size(15.0).strong().color(pal.text_main));
@@ -982,25 +1042,7 @@ impl ClipsState {
             return;
         }
 
-        let today_group: Vec<ClipEntry> = filtered.iter().filter(|e| e.modified_secs >= today_start).cloned().collect();
-        let earlier_group: Vec<ClipEntry> = filtered.iter().filter(|e| e.modified_secs < today_start).cloned().collect();
-
-        let spacing = 12.0;
-        let avail_w = (ui.available_width() - 6.0).max(240.0);
-        let cols = ((avail_w + spacing) / 270.0).floor().clamp(1.0, 4.0) as usize;
-        let card_w = ((avail_w - spacing * (cols.saturating_sub(1) as f32)) / cols as f32).floor();
-        let thumb_h = ((card_w - 2.0) * 9.0 / 16.0).round();
-        let row_h = thumb_h + 94.0 + spacing;
-
-        let mut rows: Vec<(Option<&'static str>, Vec<ClipEntry>)> = Vec::new();
-        for (idx, chunk) in today_group.chunks(cols).enumerate() {
-            rows.push(((idx == 0).then(|| tr!("Hoy", "Today")), chunk.to_vec()));
-        }
-        for (idx, chunk) in earlier_group.chunks(cols).enumerate() {
-            rows.push(((idx == 0).then(|| tr!("Anteriores", "Earlier")), chunk.to_vec()));
-        }
-
-        let total_rows = rows.len();
+        let total_rows = self.view_rows.len();
         egui::ScrollArea::vertical().id_salt("clips_grid").auto_shrink([false, false]).show_rows(
             ui,
             row_h,
@@ -1008,29 +1050,42 @@ impl ClipsState {
             |ui, row_range| {
                 let mut visible_paths = HashSet::new();
                 let prefetch_end = (row_range.end + 1).min(total_rows);
-                for (_, row_entries) in rows.iter().take(prefetch_end).skip(row_range.start) {
-                    for entry in row_entries {
-                        visible_paths.insert(entry.path.clone());
+                for (_, row_indices) in self.view_rows.iter().take(prefetch_end).skip(row_range.start) {
+                    for &idx in row_indices {
+                        if let Some(entry) = self.entries.get(idx) {
+                            visible_paths.insert(entry.path.clone());
+                        }
                     }
                 }
-                for r in row_range.clone() {
-                    let (heading, row_entries) = &rows[r];
+                let visible_rows: Vec<(Option<&'static str>, Vec<usize>)> =
+                    self.view_rows.iter().take(row_range.end).skip(row_range.start).cloned().collect();
+                let prefetch_indices: Vec<usize> = self
+                    .view_rows
+                    .iter()
+                    .take(prefetch_end)
+                    .skip(row_range.end)
+                    .flat_map(|(_, v)| v.iter().copied())
+                    .collect();
+
+                for (heading, row_indices) in visible_rows {
                     if let Some(title) = heading {
-                        ui.label(RichText::new(*title).size(14.0).strong().color(pal.text_main));
+                        ui.label(RichText::new(title).size(14.0).strong().color(pal.text_main));
                         ui.add_space(6.0);
                     }
                     ui.horizontal_top(|ui| {
                         ui.spacing_mut().item_spacing.x = spacing;
-                        for entry in row_entries {
-                            self.clip_card(ui, ctx, card_w, entry, &visible_paths, favorites, pal, action);
+                        for idx in row_indices {
+                            if let Some(entry) = self.entries.get(idx).cloned() {
+                                self.clip_card(ui, ctx, card_w, &entry, &visible_paths, favorites, pal, action);
+                            }
                         }
                     });
                     ui.add_space(spacing);
                 }
                 // Prefetch thumbnails for +1 buffer row right below the visible viewport.
-                for (_, row_entries) in rows.iter().take(prefetch_end).skip(row_range.end) {
-                    for entry in row_entries {
-                        self.request_thumbnail(entry, Some(&visible_paths));
+                for idx in prefetch_indices {
+                    if let Some(entry) = self.entries.get(idx).cloned() {
+                        self.request_thumbnail(&entry, Some(&visible_paths));
                     }
                 }
             },
@@ -1500,7 +1555,7 @@ impl ClipsState {
         session_saved: &HashSet<PathBuf>,
         favorites: &[PathBuf],
         pal: ThemePalette,
-        _action: &mut ClipsAction,
+        action: &mut ClipsAction,
         frosted: bool,
     ) {
         let Some(target) = self.confirm_delete.clone() else { return };
@@ -1529,17 +1584,25 @@ impl ClipsState {
                         .clicked()
                         && !favorites.contains(&target)
                     {
-                        if let Some(ed) = &mut self.editor
-                            && ed.path == target
-                        {
-                            ed.stop_player();
-                            self.editor = None;
+                        match fs::remove_file(&target) {
+                            Ok(()) => {
+                                if let Some(ed) = &mut self.editor
+                                    && ed.path == target
+                                {
+                                    ed.stop_player();
+                                    self.editor = None;
+                                }
+                                self.thumbs.remove(&target);
+                                self.thumb_lru.retain(|p| p != &target);
+                                self.request_scan(folder, session_saved);
+                                close = true;
+                            }
+                            Err(e) => {
+                                *action = ClipsAction::ClipFailed {
+                                    error: format!("{}: {e}", target.display()),
+                                };
+                            }
                         }
-                        let _ = fs::remove_file(&target);
-                        self.thumbs.remove(&target);
-                        self.thumb_lru.retain(|p| p != &target);
-                        self.request_scan(folder, session_saved);
-                        close = true;
                     }
                 });
             });
@@ -1711,6 +1774,36 @@ fn scan_folder_on_disk(folder: &Path, session_saved: &HashSet<PathBuf>) -> Vec<C
     list
 }
 
+fn thumb_cache_path(path: &Path, modified_secs: u64, size_bytes: u64) -> Option<PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    let mut h = DefaultHasher::new();
+    path.hash(&mut h);
+    modified_secs.hash(&mut h);
+    size_bytes.hash(&mut h);
+    Some(dirs::cache_dir()?.join("obs-lite").join("thumbs").join(format!("{:016x}.jpg", h.finish())))
+}
+
+fn load_disk_thumb(cache_path: &Path) -> Option<(u32, u32, Vec<u8>)> {
+    let img = image::open(cache_path).ok()?.to_rgba8();
+    Some((img.width(), img.height(), img.into_raw()))
+}
+
+fn save_disk_thumb(cache_path: &Path, w: u32, h: u32, rgba: &[u8]) {
+    let Some(buf) = image::RgbaImage::from_raw(w, h, rgba.to_vec()) else { return };
+    if let Some(parent) = cache_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let rgb = image::DynamicImage::ImageRgba8(buf).to_rgb8();
+    let tmp = cache_path.with_extension("jpg.tmp");
+    if rgb.save_with_format(&tmp, image::ImageFormat::Jpeg).is_err()
+        || fs::rename(&tmp, cache_path).is_err()
+    {
+        let _ = fs::remove_file(&tmp);
+    }
+}
+
 fn worker_loop(rx: Receiver<WorkerReq>, tx: Sender<WorkerRes>, ctx: egui::Context) {
     let mf_session = MfSession::start().ok();
     while let Ok(first) = rx.recv() {
@@ -1727,12 +1820,22 @@ fn worker_loop(rx: Receiver<WorkerReq>, tx: Sender<WorkerRes>, ctx: egui::Contex
                     let entries = scan_folder_on_disk(&folder, &session_saved);
                     WorkerRes::Scanned { folder, entries }
                 }
-                WorkerReq::Thumbnail { path, modified_secs } => {
+                WorkerReq::Thumbnail { path, modified_secs, size_bytes } => {
                     let info = mp4::probe_mp4(&path).ok();
                     let thumb_ms = info.map_or(0, |i| (i.duration_ms / 4).min(1500));
-                    let frame = mf_session
-                        .as_ref()
-                        .and_then(|session| decode_frame_rgba_with_session(session, &path, thumb_ms, 360).ok());
+                    let cache_path = thumb_cache_path(&path, modified_secs, size_bytes);
+                    let frame = cache_path
+                        .as_deref()
+                        .and_then(load_disk_thumb)
+                        .or_else(|| {
+                            let decoded = mf_session
+                                .as_ref()
+                                .and_then(|session| decode_frame_rgba_with_session(session, &path, thumb_ms, 360).ok());
+                            if let (Some(cp), Some((w, h, rgba))) = (cache_path.as_deref(), decoded.as_ref()) {
+                                save_disk_thumb(cp, *w, *h, rgba);
+                            }
+                            decoded
+                        });
                     WorkerRes::Thumbnail { path, modified_secs, info, frame }
                 }
                 WorkerReq::Trim { src, dst, start_ms, end_ms, replace } => {

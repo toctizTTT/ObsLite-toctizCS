@@ -885,7 +885,7 @@ fn parse_trak_samples(trak: &[Node]) -> io::Result<(bool, u32, Vec<LocatedSample
     let mut per_chunk_info: Vec<(u32, u32)> = Vec::with_capacity(chunk_offsets.len());
     for (idx, &(first, per_chunk, desc)) in sc_entries.iter().enumerate() {
         let next_first = sc_entries.get(idx + 1).map_or(chunk_offsets.len() as u32 + 1, |e| e.0);
-        if first == 0 || next_first < first {
+        if first == 0 || next_first < first || next_first > chunk_offsets.len() as u32 + 1 {
             return Err(invalid("bad stsc table"));
         }
         for _ in first..next_first {
@@ -1112,14 +1112,26 @@ pub fn trim_mp4(src: &Path, dst: &Path, start_ms: u64, end_ms: u64) -> Result<Cl
         }
         let mut buf = Vec::new();
         for (track_idx, range, _) in chunk_slices {
-            for s in &track_slices[track_idx][range] {
-                let len = s.size as usize;
-                if buf.len() < len {
-                    buf.resize(len, 0);
+            let samples = &track_slices[track_idx][range];
+            let mut i = 0;
+            while i < samples.len() {
+                let start_off = samples[i].offset;
+                let mut total = samples[i].size as usize;
+                let mut j = i + 1;
+                while j < samples.len()
+                    && samples[j].offset == start_off + total as u64
+                    && total.saturating_add(samples[j].size as usize) <= 4 * 1024 * 1024
+                {
+                    total += samples[j].size as usize;
+                    j += 1;
                 }
-                src_file.seek(SeekFrom::Start(s.offset))?;
-                src_file.read_exact(&mut buf[..len])?;
-                out.write_all(&buf[..len])?;
+                if buf.len() < total {
+                    buf.resize(total, 0);
+                }
+                src_file.seek(SeekFrom::Start(start_off))?;
+                src_file.read_exact(&mut buf[..total])?;
+                out.write_all(&buf[..total])?;
+                i = j;
             }
         }
         out.flush()?;
